@@ -1,6 +1,6 @@
 //! Máy chủ web nhỏ: trang xem, hình trực tiếp, và các địa chỉ cho chương trình khác lấy số.
 use crate::may::{Lenh, May};
-use crate::nen::jpeg;
+use crate::nen::BoNen;
 use crate::phat::Phat;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,8 +17,8 @@ const CHAT_LUONG: i32 = 82;
 pub struct Web {
     may: Arc<May>,
     phat: Arc<Phat>,
-    /// Ảnh nén mới nhất, nhiều người xem dùng chung
-    anh: Mutex<(u64, Arc<Vec<u8>>)>,
+    /// Bộ nén và ảnh nén mới nhất, nhiều người xem dùng chung
+    anh: Mutex<(BoNen, u64, Arc<Vec<u8>>)>,
     noi: AtomicUsize,
 }
 
@@ -91,7 +91,7 @@ impl Web {
     /// Mở cổng rồi phục vụ ở luồng riêng.
     pub fn mo(may: Arc<May>, phat: Arc<Phat>, dia_chi: &str, cong: u16) -> Result<(), String> {
         let l = TcpListener::bind((dia_chi, cong)).map_err(|e| format!("Không mở được cổng {cong}: {e}. Chọn cổng khác bằng --cong"))?;
-        let w = Arc::new(Web { may, phat, anh: Mutex::default(), noi: AtomicUsize::new(0) });
+        let w = Arc::new(Web { may, phat, anh: Mutex::new((BoNen::moi(CHAT_LUONG), 0, Arc::default())), noi: AtomicUsize::new(0) });
         std::thread::Builder::new().name("web".into()).spawn(move || {
             for s in l.incoming().flatten() {
                 if w.noi.load(Ordering::Relaxed) >= NHIEU {
@@ -182,10 +182,10 @@ impl Web {
     fn nen(&self, cu: u64) -> (u64, Arc<Vec<u8>>) {
         let (x, a) = self.may.cho_moi(cu, Duration::from_secs(2));
         let mut k = self.anh.lock().unwrap();
-        if k.0 != x.stt {
-            *k = (x.stt, Arc::new(jpeg(&a, CHAT_LUONG)));
+        if k.1 != x.stt {
+            (k.1, k.2) = (x.stt, Arc::new(k.0.jpeg(&a)));
         }
-        k.clone()
+        (k.1, k.2.clone())
     }
 
     fn luong(&self, s: &mut TcpStream) -> std::io::Result<()> {

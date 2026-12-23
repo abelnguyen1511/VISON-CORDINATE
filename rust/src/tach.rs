@@ -15,6 +15,36 @@ pub struct AnhYuv {
     pub uv: Vec<u8>,
 }
 
+/// Tách ảnh NV12 dải hẹp của camera thành ba lớp Y, U, V dải đủ như chuẩn JPEG đòi. by, bc: số byte mỗi hàng của lớp sáng, lớp màu; chỗ thừa bên phải
+/// và phía dưới được lấp bằng điểm sát mép.
+pub fn ba_lop(a: &AnhYuv, y: &mut [u8], by: usize, u: &mut [u8], v: &mut [u8], bc: usize) {
+    #[inline(never)]
+    fn sang(s: &[u8], o: &mut [u8]) {
+        // (s - 16) * 255 / 219
+        o.iter_mut().zip(s).for_each(|(o, s)| *o = ((s.saturating_sub(16) as u16 * 149 + 64) >> 7).min(255) as u8);
+    }
+    #[inline(never)]
+    fn mau(s: &[u8], u: &mut [u8], v: &mut [u8]) {
+        // (s - 128) * 255 / 224 + 128
+        let f = |s: u8| ((s as u16 * 146 + 64) >> 7).saturating_sub(18).min(255) as u8;
+        u.iter_mut().zip(v).zip(s.chunks_exact(2)).for_each(|((u, v), s)| (*u, *v) = (f(s[0]), f(s[1])));
+    }
+    let (w, h, c) = (a.w, a.h, a.w / 2);
+    for (j, o) in y.chunks_exact_mut(by).enumerate() {
+        let k = j.min(h - 1) * w;
+        sang(&a.y[k..k + w], &mut o[..w]);
+        let mep = o[w - 1];
+        o[w..].fill(mep);
+    }
+    for (j, (u, v)) in u.chunks_exact_mut(bc).zip(v.chunks_exact_mut(bc)).enumerate() {
+        let k = j.min(h / 2 - 1) * w;
+        mau(&a.uv[k..k + 2 * c], &mut u[..c], &mut v[..c]);
+        let mep = (u[c - 1], v[c - 1]);
+        u[c..].fill(mep.0);
+        v[c..].fill(mep.1);
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Nguong {
     /// Lệch màu, tính theo độ đậm của màu gỗ. Trắng, đen, xám lệch khoảng 1.
@@ -737,4 +767,28 @@ pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize, cao: impl FnOnce(
         })
         .collect();
     (ds, d)
+}
+
+#[cfg(test)]
+mod thu {
+    use super::*;
+
+    #[test]
+    fn gian_dai_sang_dung_chuan_jpeg() {
+        // đủ mọi giá trị; rộng 256 không phải bội của by
+        let a = AnhYuv { w: 256, h: 2, y: (0..512).map(|k| (k % 256) as u8).collect(), uv: (0..256).map(|k| if k % 2 == 0 { k as u8 } else { 255 - k as u8 }).collect() };
+        let (mut y, mut u, mut v) = (vec![0; 272 * 16], vec![0; 136 * 8], vec![0; 136 * 8]);
+        ba_lop(&a, &mut y, 272, &mut u, &mut v, 136);
+        let gan = |r: u8, d: f64| (r as f64 - d.clamp(0.0, 255.0)).abs() < 0.8;
+        for i in 0..256 {
+            assert!(gan(y[i], (i as f64 - 16.0) * 255.0 / 219.0), "{i} {}", y[i]);
+        }
+        for i in 0..128 {
+            let f = |s: u8| (s as f64 - 128.0) * 255.0 / 224.0 + 128.0;
+            assert!(gan(u[i], f(a.uv[2 * i])) && gan(v[i], f(a.uv[2 * i + 1])), "{i} {} {}", u[i], v[i]);
+        }
+        assert!((y[0], y[16], y[235], u[64]) == (0, 0, 255, 128));
+        // chỗ thừa lấp bằng mép
+        assert!(y[256..272].iter().all(|v| *v == y[255]) && y[272 * 15..272 * 15 + 256] == y[..256] && u[128..136].iter().all(|v| *v == u[127]));
+    }
 }

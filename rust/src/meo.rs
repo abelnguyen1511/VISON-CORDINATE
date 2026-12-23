@@ -1,7 +1,7 @@
 //! Khử méo ống kính trên phần ảnh quanh tấm gỗ, làm thẳng từ ảnh NV12 của camera.
 //!
-//! Độ méo thay đổi rất chậm, nên chỉ tính chính xác toạ độ nguồn ở mỗi 16 pixel rồi nội suy thẳng ở giữa: sai dưới 0,01 pixel mà không phải
-//! đọc cả một bảng tra to bằng ảnh.
+//! Độ méo thay đổi rất chậm, nên chỉ tính chính xác toạ độ nguồn ở mỗi 16 pixel rồi nội suy thẳng ở giữa, khỏi phải đọc cả một bảng tra to bằng
+//! ảnh. Quanh tấm gỗ sai nhiều nhất 0,007 pixel (lớp màu 0,012); sát góc khung hình của camera thì tới 0,03 (lớp màu 0,06).
 use crate::hinh_hoc::M3;
 use crate::tach::AnhYuv;
 use rayon::prelude::*;
@@ -39,6 +39,62 @@ pub fn lam_meo(k: &M3, d: &Meo, u: f64, v: f64) -> (f64, f64) {
     (a * k[0] + k[2], b * k[4] + k[5])
 }
 
+/// Lấy mẫu cả đoạn 16 pixel bằng NEON, mỗi lần 8 byte. Khử méo chỉ xê dịch chứ không phóng to thu nhỏ, nên 8 byte đó luôn nằm gọn trong bốn hàng liền
+/// nhau, mỗi hàng 16 byte: nạp cả bốn hàng làm một bảng rồi tra một lệnh. Sát mép ảnh không đủ chỗ nạp thì trả về false.
+#[cfg(target_arch = "aarch64")]
+#[inline(always)]
+fn tam_mot<const C: usize>(a: Lop, p: (i32, i32), (dx, dy): (i32, i32), o: &mut [u8]) -> bool {
+    use std::arch::aarch64::*;
+    // số pixel mỗi lần; pixel thứ mấy và byte thứ mấy của từng làn
+    let n = 8 / C as i32;
+    let (thu, le): ([u16; 8], [u8; 8]) = if C == 1 { ([0, 1, 2, 3, 4, 5, 6, 7], [0; 8]) } else { ([0, 0, 1, 1, 2, 2, 3, 3], [0, 1, 0, 1, 0, 1, 0, 1]) };
+    // dx quanh 1 pixel, dy quanh 0: khác hẳn thì không phải ảnh này
+    if o.len() != O * C || !(0..=78_000).contains(&dx) || dy.abs() > 8_000 {
+        return false;
+    }
+    let (hang, cot) = (a.d.len() / a.buoc, a.buoc as i32);
+    let trong = |p: (i32, i32)| {
+        let j = (p.1.min(p.1 + O as i32 * dy) - 64) >> 16;
+        j >= 0 && (p.1.max(p.1 + O as i32 * dy) >> 16) + 4 < hang as i32 && ((p.0 + O as i32 * dx) >> 16) * (C as i32) + 16 <= cot && p.0 >= 0
+    };
+    if !trong(p) {
+        return false;
+    }
+    // SAFETY: `trong` bảo đảm bốn hàng, mỗi hàng 16 byte, nằm trong a.d; o có đúng 16 * C byte
+    unsafe {
+        let (thu, le) = (vld1q_u16(thu.as_ptr()), vld1_u8(le.as_ptr()));
+        let bay = vdupq_n_u16(127);
+        for (k, o) in o.chunks_exact_mut(8).enumerate() {
+            let (x, y) = (p.0 + k as i32 * n * dx, p.1 + k as i32 * n * dy);
+            // bớt đi một chút để làm tròn dy không bao giờ tụt lên hàng phía trên bảng
+            let (i, j) = (x >> 16, (y.min(y + (n - 1) * dy) - 64) >> 16);
+            let g = a.d.as_ptr().add(j as usize * a.buoc + i as usize * C);
+            let bang = uint8x16x4_t(vld1q_u8(g), vld1q_u8(g.add(a.buoc)), vld1q_u8(g.add(2 * a.buoc)), vld1q_u8(g.add(3 * a.buoc)));
+            // chỗ của từng làn so với góc bảng, dấu phẩy cố định 12 bit
+            let rx = vmlaq_n_u16(vdupq_n_u16(((x - (i << 16)) >> 4) as u16), thu, ((dx + 8) >> 4) as u16);
+            let ry = vmlaq_n_u16(vdupq_n_u16(((y - (j << 16)) >> 4) as u16), thu, ((dy + 8) >> 4) as u16);
+            let o00 = vadd_u8(vmovn_u16(vmlaq_n_u16(vshlq_n_u16::<4>(vshrq_n_u16::<12>(ry)), vshrq_n_u16::<12>(rx), C as u16)), le);
+            let o10 = vadd_u8(o00, vdup_n_u8(16));
+            let ben = vdup_n_u8(C as u8);
+            let (t, d) = (vqtbl4q_u8(bang, vcombine_u8(o00, vadd_u8(o00, ben))), vqtbl4q_u8(bang, vcombine_u8(o10, vadd_u8(o10, ben))));
+            let fx = vmovn_u16(vandq_u16(vshrq_n_u16::<5>(rx), bay));
+            let kx = vsub_u8(vdup_n_u8(128), fx);
+            let t = vmlal_u8(vmull_u8(vget_low_u8(t), kx), vget_high_u8(t), fx);
+            let d = vmlal_u8(vmull_u8(vget_low_u8(d), kx), vget_high_u8(d), fx);
+            // t + (d - t) * fy; fy đưa về 15 bit cho lệnh nhân chỉ lấy nửa cao
+            let fy = vreinterpretq_s16_u16(vshlq_n_u16::<8>(vandq_u16(vshrq_n_u16::<5>(ry), bay)));
+            let (t, d) = (vreinterpretq_s16_u16(t), vreinterpretq_s16_u16(d));
+            vst1_u8(o.as_mut_ptr(), vqrshrun_n_s16::<7>(vaddq_s16(t, vqrdmulhq_s16(vsubq_s16(d, t), fy))));
+        }
+    }
+    true
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn tam_mot<const C: usize>(_: Lop, _: (i32, i32), _: (i32, i32), _: &mut [u8]) -> bool {
+    false
+}
+
 impl Bang {
     /// f: pixel của ảnh ra -> toạ độ trên lớp nguồn
     fn moi(w: usize, h: usize, f: impl Fn(f64, f64) -> (f64, f64)) -> Bang {
@@ -72,6 +128,10 @@ impl Bang {
             let q = giua(i + 1);
             let (dx, dy) = ((q.0 - p.0) / O as i32, (q.1 - p.1) / O as i32);
             let chac = trong(p) && trong(q);
+            if chac && tam_mot::<C>(a, p, (dx, dy), o) {
+                p = q;
+                continue;
+            }
             let (mut x, mut y) = p;
             for o in o.chunks_mut(C) {
                 if chac || trong((x, y)) {
@@ -165,5 +225,67 @@ mod thu {
         let mut a = AnhYuv::default();
         m.ca(Lop { d: &ax, w, h, buoc: w }, Lop { d: &uv, w: w / 2, h: h / 2, buoc: w }, &mut a);
         assert!(a.uv[300 * w + 800] == 90 && a.y.len() == w * h);
+    }
+
+    /// Toạ độ nguồn đúng như thiết kế: tính ở mỗi nút 16 pixel, giữa các nút thì nội suy thẳng.
+    fn theo_nut(f: &dyn Fn(f64, f64) -> (f64, f64), i: usize, j: usize) -> (f64, f64) {
+        let (x, y) = ((i / O * O) as f64, (j / O * O) as f64);
+        let (a, b, o) = ((i % O) as f64 / O as f64, (j % O) as f64 / O as f64, O as f64);
+        let tron = |p: (f64, f64), q: (f64, f64), t: f64| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+        tron(tron(f(x, y), f(x + o, y), a), tron(f(x, y + o), f(x + o, y + o), a), b)
+    }
+
+    #[test]
+    fn anh_nhieu_khong_lay_nham_diem_nao() {
+        let k = [1212.3715, 0.0, 853.8516, 0.0, 1212.3715, 648.2117, 0.0, 0.0, 1.0];
+        let d = [0.0638389, -0.1044429, 0.00010018, 0.0011573, 0.0];
+        let (w, h) = (1640usize, 1232usize);
+        // ảnh nhiễu hoàn toàn: lấy nhầm một điểm bên cạnh là lộ ngay
+        let mut t = 7u32;
+        let nhieu: Vec<u8> = (0..w * h).map(|_| { t ^= t << 13; t ^= t >> 17; t ^= t << 5; (t >> 11) as u8 }).collect();
+        // mỗi khung cho những chỗ gãy đoạn khác nhau; hai khung đầu và cuối chạm mép ảnh, nơi không đủ chỗ cho NEON
+        for (x0, y0, rw, rh) in [(0, 0, 1640, 1232), (238, 356, 1162, 700), (10, 6, 330, 214), (1300, 900, 338, 330)] {
+            let m = KhuMeo::moi(&k, &d, x0, y0, rw, rh);
+            let mut a = AnhYuv::default();
+            m.ca(Lop { d: &nhieu, w, h, buoc: w }, Lop { d: &nhieu[..w * h / 2], w: w / 2, h: h / 2, buoc: w }, &mut a);
+            // c: số lớp màu xen kẽ, (tw, th): cỡ lớp nguồn
+            let so = |ra: &[u8], f: &dyn Fn(f64, f64) -> (f64, f64), c: usize, rw: usize, rh: usize, tw: usize, th: usize| {
+                let mut dem = 0;
+                for j in 0..rh {
+                    for i in 0..rw {
+                        let (x, y) = theo_nut(f, i, j);
+                        if x < 0.01 || y < 0.01 || x > tw as f64 - 1.01 || y > th as f64 - 1.01 {
+                            continue;
+                        }
+                        let (u, v) = (x as usize, y as usize);
+                        let (p, q) = (x - u as f64, y - v as f64);
+                        for le in 0..c {
+                            let g = |i: usize, j: usize| nhieu[j * tw * c + i * c + le] as f64;
+                            let dung = (g(u, v) * (1.0 - p) + g(u + 1, v) * p) * (1.0 - q) + (g(u, v + 1) * (1.0 - p) + g(u + 1, v + 1) * p) * q;
+                            let r = ra[(j * rw + i) * c + le];
+                            // toạ độ lẻ chỉ giữ 1/128 pixel mỗi chiều, mỗi chiều đổi nhiều nhất 255
+                            assert!((r as f64 - dung).abs() < 5.0, "lớp {c} khung {x0},{y0} điểm {i},{j}: {r} thay vì {dung:.1}");
+                            dem += 1;
+                        }
+                    }
+                }
+                assert!(dem * 10 > rw * rh * c * 9);
+            };
+            let fy = |u: f64, v: f64| lam_meo(&k, &d, u + x0 as f64, v + y0 as f64);
+            let fuv = |u: f64, v: f64| {
+                let (x, y) = lam_meo(&k, &d, 2.0 * u + 0.5 + x0 as f64, 2.0 * v + 0.5 + y0 as f64);
+                ((x - 0.5) / 2.0, (y - 0.5) / 2.0)
+            };
+            so(&a.y, &fy, 1, rw, rh, w, h);
+            so(&a.uv, &fuv, 2, rw / 2, rh / 2, w / 2, h / 2);
+            // và cách tính theo nút không được xa phép khử méo thật
+            let xa = |f: &dyn Fn(f64, f64) -> (f64, f64), rw: usize, rh: usize| (0..rw * rh).map(|k| {
+                let (a, b) = (theo_nut(f, k % rw, k / rw), f((k % rw) as f64, (k / rw) as f64));
+                (a.0 - b.0).hypot(a.1 - b.1)
+            }).fold(0.0, f64::max);
+            if (x0, y0) == (238, 356) {
+                assert!(xa(&fy, rw, rh) < 0.008 && xa(&fuv, rw / 2, rh / 2) < 0.013);
+            }
+        }
     }
 }

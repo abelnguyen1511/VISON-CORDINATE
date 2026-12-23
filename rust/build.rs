@@ -10,6 +10,8 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{cuda}/lib64");
         println!("cargo:rustc-link-lib=nvinfer");
         println!("cargo:rustc-link-lib=cudart");
-        println!("cargo:rustc-link-lib=jpeg");
+        // nối tĩnh: khối NVJPG của NVIDIA kéo theo một bản libjpeg khác trùng tên hàm, để lộ hàm của bản này ra là nó gọi nhầm rồi tự thoát
+        println!("cargo:rustc-link-search=native=/usr/lib/aarch64-linux-gnu");
+        println!("cargo:rustc-link-lib=static=jpeg");
     }
 }

@@ -275,6 +275,27 @@ pub unsafe extern "C" fn lu_tim(xam: *const f32, w: i32, h: i32, k: *const f64, 
     1
 }
 
+/// Bộ khử méo dựng sẵn cùng ảnh ra của nó, để đo đúng thời gian của từng khung (so_phan_cung.py). Không có hàm giải phóng: chỉ dùng trong bài đo.
+/// # Safety
+/// k: 9 số, d: 5 số, khung: x0, y0, rộng, cao.
+#[no_mangle]
+pub unsafe extern "C" fn me_moi(k: *const f64, d: *const f64, khung: *const i32) -> *mut (crate::meo::KhuMeo, AnhYuv) {
+    let kh = doc(khung, 4);
+    Box::into_raw(Box::new((crate::meo::KhuMeo::moi(&*(k as *const [f64; 9]), &*(d as *const [f64; 5]), kh[0] as usize, kh[1] as usize, kh[2] as usize, kh[3] as usize), AnhYuv::default())))
+}
+
+/// Khử méo một khung NV12. Trả về lớp Y của ảnh ra, uv_ra nhận lớp UV; hai vùng nhớ này dùng lại ở lần gọi sau.
+/// # Safety
+/// m: từ `me_moi`. y: w*h, uv: w*h/2.
+#[no_mangle]
+pub unsafe extern "C" fn me_chay(m: *mut (crate::meo::KhuMeo, AnhYuv), y: *const u8, uv: *const u8, w: i32, h: i32, uv_ra: *mut *const u8) -> *const u8 {
+    use crate::meo::Lop;
+    let (w, h, m) = (w as usize, h as usize, &mut *m);
+    m.0.ca(Lop { d: doc(y, w * h), w, h, buoc: w }, Lop { d: doc(uv, w * h / 2), w: w / 2, h: h / 2, buoc: w }, &mut m.1);
+    *uv_ra = m.1.uv.as_ptr();
+    m.1.y.as_ptr()
+}
+
 /// Khử méo và cắt ảnh NV12 (để so với OpenCV). ra_y: rw*rh, ra_uv: rw*rh/2.
 /// # Safety
 /// Con trỏ phải trỏ tới đủ dữ liệu.
