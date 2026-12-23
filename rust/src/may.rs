@@ -522,7 +522,7 @@ impl<'a> Vong<'a> {
             let ms = (t0.elapsed().as_secs_f64() - cho) * 1e3;
             self.do_ms(0, ms);
             // khựng lâu bất thường thì nói rõ ở khâu nào, khỏi phải đoán
-            if t0.elapsed().as_secs_f64() > 1.5 {
+            if self.stt > 3 && t0.elapsed().as_secs_f64() > 1.5 {
                 eprintln!("Khung {}: chờ và lấy hình mất {:.1} giây", self.stt + 1, t0.elapsed().as_secs_f64());
             }
             self.stt += 1;

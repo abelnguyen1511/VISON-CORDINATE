@@ -16,9 +16,13 @@ const DOAN_XA: f64 = 0.15;
 /// Số ở chỗ không biết là gì (bị tay che) trong các bản đồ số.
 pub const KHONG_BIET: u8 = 255;
 
-/// Sai số đo được trên hình ảo có đáp án (docs/moc-3-input-cho-ai.md), độ lệch chuẩn của x, y, z (ô) và góc (radian).
-pub const SAI_YEN: [f64; 4] = [0.06, 0.12, 0.1, 0.05];
-pub const SAI_DONG: [f64; 4] = [0.12, 0.2, 0.15, 0.08];
+/// Sai số đo được trên phim và hình ảo có đáp án (docs/moc-3-input-cho-ai.md), độ lệch chuẩn: ngang tia nhìn, dọc tia nhìn, chiều đứng (ô), góc (radian).
+/// Một camera thì chiều xa gần luôn kém hơn chiều ngang mấy lần.
+pub const SAI: [[f64; 4]; 3] = [[0.03, 0.12, 0.05, 0.005], [0.04, 0.18, 0.05, 0.045], [0.07, 0.33, 0.07, 0.03]];
+/// Chân vật bị che kín thì dọc tia nhìn lệch thêm cỡ này.
+const SAI_CHAN: f64 = 2.0;
+/// Không nhìn thấy càng lâu càng không chắc: coi như có thể trôi chừng này ô mỗi giây, nhiều nhất là chừng kia.
+const TROI: (f64, f64) = (2.0, 5.0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kieu {
@@ -533,6 +537,22 @@ fn doan(v: &VatXuat, dt: f64) -> ViTri {
     ViTri { x: v.vt.x + v.v[0] * dt, y: v.vt.y + v.v[1] * dt, z: (v.vt.z + v.v[2] * dt).max(0.0), goc: v.vt.goc + v.v[3] * dt }
 }
 
+/// Sai số lúc này của một vật (ngang, dọc, đứng, góc), và hướng dọc tia nhìn. nhin: từ camera tới vật; tuoi: lần đo gần nhất cách đây mấy giây.
+pub fn sai_so(v: &VatXuat, nhin: &V3, tuoi: f64) -> ([f64; 4], V3) {
+    let tren_khong = v.vt.z > 0.3;
+    let mut s = SAI[if tren_khong { 2 } else { (v.tinh_trang == TinhTrang::Dong) as usize }];
+    // bóng lệch hẳn khỏi vật: dáng 3D đang sai, vị trí cũng sai theo
+    s[1] = s[1].hypot(SAI_CHAN * (1.0 - v.chan_ro / 0.3).max(0.0)).hypot(((v.lech - 0.08) / 0.08).clamp(0.0, 1.0));
+    if v.tinh_trang == TinhTrang::Che {
+        let troi = (TROI.0 * tuoi).min(TROI.1);
+        s = [s[0].hypot(troi), s[1].hypot(troi), if tren_khong { s[2].hypot(troi) } else { s[2] }, s[3].hypot(0.3 * troi)];
+    }
+    // vật nằm trên gỗ thì chỉ lệch dọc theo mặt gỗ
+    let d = [nhin[0], nhin[1], if tren_khong { nhin[2] } else { 0.0 }];
+    let dai = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9);
+    (s, d.map(|t| t / dai))
+}
+
 /// Màu Y, U, V dải hẹp (BT.601) -> R, G, B trong 0..1.
 pub fn rgb(m: [f32; 3]) -> [f32; 3] {
     let (y, u, v) = ((m[0] - 16.0) * 1.164, m[1] - 128.0, m[2] - 128.0);
@@ -586,7 +606,7 @@ impl BoQuanSat {
         n.them("tinh_trang_1hot", f, &[k, 4], "tình trạng, dạng một trong bốn");
         n.them("tuoi", f, &[k], "lần đo gần nhất cách lúc này mấy giây");
         n.them("khop", f, &[k], "bóng của hình 3D trùng với vật trên ảnh bao nhiêu, 0 tới 1");
-        n.them("sai_so", f, &[k, 4], "độ lệch chuẩn ước lượng: dọc hai trục ngang, trục đứng, và góc quay (radian)");
+        n.them("sai_so", f, &[k, 4], "độ lệch chuẩn ước lượng: ba trục của vi_tri, rồi góc quay (radian)");
         n.them("doi_xung", Kieu::I32, &[k], "bậc đối xứng khi xoay quanh trục đứng: 0 tròn, 1 không đối xứng, 2 nửa vòng, 4 một phần tư vòng");
         n.them("mau", f, &[k, 3], "màu chính R, G, B, 0 tới 1");
         n.them("the_tich", f, &[k], "thể tích");
@@ -645,7 +665,7 @@ impl BoQuanSat {
         });
         json!({
             "ho_so": self.hs.goc, "vec": vec, "dang": TEN_DANG,
-            "sai_so_do_duoc": {"don_vi": "ô (1 cm) và radian, theo x, y, z, góc", "nam_yen": SAI_YEN, "dang_dong": SAI_DONG},
+            "sai_so_do_duoc": {"don_vi": "ô (1 cm) và radian: ngang tia nhìn, dọc tia nhìn, chiều đứng, góc", "yen": SAI[0], "doi": SAI[1], "nhac": SAI[2]},
         })
     }
 
@@ -751,7 +771,7 @@ impl BoQuanSat {
         n.i32("dang").fill(-1);
         n.i32("tinh_trang").fill(-1);
         n.f32("khoi").iter_mut().step_by(8).for_each(|v| *v = -1.0);
-        let quay = he.chieu_quay();
+        let (quay, o) = (he.chieu_quay(), c.tt.tam());
         for (s, x) in ngoi.iter().enumerate() {
             let Some((i, vt)) = x else { continue };
             let (v, h) = (&c.vat[*i], &self.hinh[&c.vat[*i].so]);
@@ -796,10 +816,10 @@ impl BoQuanSat {
             let tuoi = (luc_tri - v.do_luc).max(0.0);
             n.f32("tuoi")[s] = tuoi as f32;
             n.f32("khop")[s] = (1.0 - v.lech).clamp(0.0, 1.0) as f32;
-            let sai = if v.tinh_trang == TinhTrang::Yen { SAI_YEN } else { SAI_DONG };
-            // không nhìn thấy càng lâu càng không chắc: coi như có thể trôi 2 ô mỗi giây
-            let troi = if v.tinh_trang == TinhTrang::Che { 2.0 * tuoi } else { 0.0 };
-            dat(n.f32("sai_so"), 4, &[sai[0].hypot(troi) * he.dv, sai[1].hypot(troi) * he.dv, sai[2] * he.dv, sai[3].hypot(0.3 * troi)]);
+            let sai = sai_so(v, &[0, 1, 2].map(|i| tam[i] - o[i]), tuoi);
+            let (d, z) = (he.huong(&sai.1), he.huong(&[0.0, 0.0, 1.0]));
+            let truc = [0, 1, 2].map(|i| (sai.0[0].powi(2) * (1.0 - z[i] * z[i]) + (sai.0[1].powi(2) - sai.0[0].powi(2)) * d[i] * d[i] + (sai.0[2] * z[i]).powi(2)).sqrt() * he.dv);
+            dat(n.f32("sai_so"), 4, &[truc[0], truc[1], truc[2], sai.0[3]]);
             let m = rgb(v.mau);
             dat(n.f32("mau"), 3, &m.map(|v| v as f64));
             n.f32("the_tich")[s] = (v.hinh.cac.iter().map(|k| k.the_tich()).sum::<f64>() * he.dv.powi(3)) as f32;
@@ -1045,7 +1065,7 @@ mod thu {
     fn vat(so: u32, dang: Dang, p: [f64; 6]) -> VatXuat {
         let h = HinhVat { cac: vec![Khoi { dang, p, lech: 0.0, he: 1.0, lech_bong: 0.0, lech_cao: 0.0 }], lech: 0.0, lech_bong: 0.0, he: 1.0 };
         let (hinh, vt) = h.chuan();
-        VatXuat { so, ban: 1, hinh, vt, v: [0.0; 4], tinh_trang: TinhTrang::Yen, tu: 0.0, do_luc: 1.0, lech: 0.02, mau: [120.0, 128.0, 128.0], so_goc: 1 }
+        VatXuat { so, ban: 1, hinh, vt, v: [0.0; 4], tinh_trang: TinhTrang::Yen, tu: 0.0, do_luc: 1.0, lech: 0.02, mau: [120.0, 128.0, 128.0], so_goc: 1, chan_ro: 1.0 }
     }
 
     fn canh<'a>(vat: &'a [VatXuat], tt: &'a TuThe) -> CanhVao<'a> {
@@ -1075,6 +1095,31 @@ mod thu {
         let g = [0.02 - 0.02 * 0.3f32.cos() + 0.01 * 0.3f32.sin(), -0.04 - 0.02 * 0.3f32.sin() - 0.01 * 0.3f32.cos(), 0.0];
         gan(&n.f32("hop8")[..3], &g);
         assert_eq!(b.dac_ta()["vec"][3]["lay"], "vi_tri");
+    }
+
+    #[test]
+    fn sai_so_theo_huong_nhin() {
+        // camera thử nhìn dọc trục y: xa gần (y) phải kém chắc hơn trái phải (x), xoay trục AI đi 90 độ thì hai số đổi chỗ
+        let tt = camera_thu();
+        let o = tt.tam();
+        let mut ds = [vat(1, Dang::Hop, [o[0], 13.0, 0.0, 4.0, 2.0, 3.0])];
+        let doc = |ds: &[VatXuat], j: Value| {
+            let mut b = bo(j);
+            b.lap(&canh(ds, &tt), 1.0);
+            b.nhanh.f32("sai_so")[..4].to_vec()
+        };
+        let a = doc(&ds, json!({}));
+        assert!(a[1] > 3.0 * a[0] && (a[1] - 1.2e-3).abs() < 1e-5, "{a:?}");
+        let b = doc(&ds, json!({"he_truc": {"xoay_do": 90}}));
+        assert!((b[0] - a[1]).abs() < 1e-6 && (b[1] - a[0]).abs() < 1e-6, "{b:?}");
+        // chân bị che kín thì báo sai cỡ 2 cm, vẫn dọc tia nhìn
+        ds[0].chan_ro = 0.0;
+        let c = doc(&ds, json!({}));
+        assert!((c[1] - 0.02).abs() < 1e-4 && c[0] == a[0], "{c:?}");
+        // không nhìn thấy đã nửa giây: không chắc theo mọi hướng
+        (ds[0].chan_ro, ds[0].tinh_trang, ds[0].do_luc) = (1.0, TinhTrang::Che, 0.5);
+        let d = doc(&ds, json!({}));
+        assert!((d[0] - 0.01).abs() < 1e-4, "{d:?}");
     }
 
     #[test]

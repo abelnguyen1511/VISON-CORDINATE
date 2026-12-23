@@ -124,6 +124,7 @@ fn dong_nhat_ky(x: &Xuat) -> serde_json::Value {
         "H": x.canh.as_ref().map(|c| c.luoi.h),
         "vat": x.vat.iter().map(|v| serde_json::json!({
             "so": v.so, "ban": v.ban, "vt": [v.vt.x, v.vt.y, v.vt.z, v.vt.goc], "v": v.v, "tinh_trang": v.tinh_trang as i32, "do_luc": v.do_luc, "lech": v.lech, "so_goc": v.so_goc,
+            "sai": tam_go::quan_sat::sai_so(v, &[0.0, 1.0, 0.0], (x.luc - v.do_luc).max(0.0)).0, "chan_ro": v.chan_ro,
             "khoi": v.hinh.cac.iter().map(|k| serde_json::json!([k.dang as i32, k.p])).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
     })

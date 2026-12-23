@@ -3,9 +3,10 @@
 
 AI đọc input muộn hơn lúc chụp vài chục mili giây, nên cái cần đúng là chỗ đứng lúc AI đọc chứ không phải lúc chụp.
 
-    python3 thu_nghiem/so_loc.py
+    python3 thu_nghiem/so_loc.py                  # chỗ đứng x, y
+    python3 thu_nghiem/so_loc.py --goc            # góc xoay (các số mm đọc thành độ)
+    python3 thu_nghiem/so_loc.py --cao            # độ cao z lúc bị nhấc
 """
-import itertools
 import sys
 
 import numpy as np
@@ -119,13 +120,19 @@ class MotEuro(Khong):
         return self.p + self.v * (t - self.t), self.v
 
 
-def chuoi(ten):
-    """Các đoạn đo liền mạch của từng vật: danh sách (giây[], đo[x, y], thật(t))."""
+def chuoi(ten, truc="xy"):
+    """Các đoạn đo liền mạch của từng vật: danh sách (giây[], đo[x, y] hay [góc] hay [z], thật(t))."""
     that, nk = cham_phim.doc(ten)
     cap, _, _ = cham_phim.ghep(that, nk)
     ham, ra = phim.CANH[ten][0], []
     for j in range(len(that["khung"][0]["vat"])):
-        ds = [(i / that["fps"], np.array(b["vt"][:2]), b["tinh_trang"], b["ban"]) for i, jj, _, b in cap if jj == j]
+        v = that["khung"][0]["vat"][j]
+        dx = cham_phim.DOI_XUNG[v["ten"]]
+        if truc == "goc" and not dx:
+            continue
+        # góc: đổi ra độ / 10 để các chỗ in "mm" bên dưới đọc thành độ
+        lay = {"xy": lambda b: b["vt"][:2], "goc": lambda b: [np.degrees(b["vt"][3]) / 10], "cao": lambda b: b["vt"][2:3]}[truc]
+        ds = [(i / that["fps"], np.array(lay(b), float), b["tinh_trang"], b["ban"]) for i, jj, _, b in cap if jj == j]
         doan = []
         for d in ds:
             if doan and (d[0] - doan[-1][0] > .15 or d[3] != doan[-1][3] or d[2] == 3):
@@ -134,7 +141,18 @@ def chuoi(ten):
             if d[2] != 3:
                 doan.append(d)
         ra.append((ten, j, doan))
-    return [(np.array([d[0] for d in dn]), np.array([d[1] for d in dn]), lambda t, j=j: np.array(ham(t)[0][j][1:3], float)) for _, j, dn in ra if len(dn) > 12]
+    kq = []
+    for _, j, dn in ra:
+        if len(dn) <= 12:
+            continue
+        t, p = np.array([d[0] for d in dn]), np.array([d[1] for d in dn])
+        ham2 = {"xy": lambda t, j=j: np.array(ham(t)[0][j][1:3], float), "goc": lambda t, j=j: np.array([ham(t)[0][j][4] / 10], float), "cao": lambda t, j=j: np.array(ham(t)[0][j][3:4], float)}[truc]
+        if truc == "goc":
+            ky = cham_phim.DOI_XUNG[that["khung"][0]["vat"][j]["ten"]] / 10
+            p = np.unwrap(p[:, 0], period=ky)[:, None]
+            p -= np.round(np.median(p[:, 0] - [ham2(a)[0] for a in t]) / ky) * ky
+        kq.append((t, p, ham2))
+    return kq
 
 
 def cham(tao, ds):
@@ -165,12 +183,15 @@ CACH["đường thẳng"] = [lambda c=c, n=n: HoiQuy(c, 1, n) for c in (.07, .1,
 CACH["parabol"] = [lambda c=c: HoiQuy(c, 2) for c in (.1, .14, .17, .22, .3)]
 CACH["alpha-beta"] = [lambda a=a, b=b: AlphaBeta(a, b) for a in (.4, .6, .8, .95) for b in (.1, .2, .4, .6, .8) if b < a]
 CACH["Kalman vận tốc"] = [lambda q=q, r=r: Kalman(q, r) for q in (50, 100, 200, 400, 800, 1600) for r in (.02, .04)]
+CACH["hồi quy 0,22 s"] = [lambda: HoiQuy(.22, 1, True)]
 CACH["Kalman gia tốc"] = [lambda q=q, k=k: Kalman(q, .03, 3, k) for q in (1e3, 3e3, 1e4, 3e4) for k in (0, 5, 15)]
 CACH["One-Euro"] = [lambda f=f, b=b, d=d: MotEuro(f, b, d) for f in (2., 5.) for b in (.2, 1.) for d in (3., 6., 12.)]
 
 
-def main(chinh=("tu_do", "nhanh"), thu=("day", "day_toi", "nhac")):
-    a, b = [sum((chuoi(t) for t in ds), []) for ds in (chinh, thu)]
+def main(truc="xy", chinh=("tu_do", "nhanh"), thu=("day", "day_toi", "nhac")):
+    if truc == "cao":
+        chinh = thu = ("nhac",)
+    a, b = [sum((chuoi(t, truc) for t in ds), []) for ds in (chinh, thu)]
     print(f"Chỉnh trên {', '.join(chinh)}; chấm trên {', '.join(thu)}. RMS khi vật đang chạy, đoán trước {', '.join(str(int(h * 1e3)) for h in TAM)} ms (mm); vận tốc (cm/s); vừa dừng, đoán trước 70 ms (mm)")
     for ten, ds in CACH.items():
         # chọn thông số theo sai số ở 35 và 70 ms, cộng phần vượt quá khi dừng
@@ -178,8 +199,7 @@ def main(chinh=("tu_do", "nhanh"), thu=("day", "day_toi", "nhac")):
         i = int(np.argmin([x[1] + x[2] + x[5] for x in d]))
         f = ds[i]
         print(f"{ten:16s} {str(f.__defaults__ or ''):18s} chỉnh " + " ".join(f"{x:6.2f}" for x in d[i]) + "  | chấm " + " ".join(f"{x:6.2f}" for x in cham(f, b)))
-    return itertools
 
 
 if __name__ == "__main__":
-    main(*[tuple(a.split(",")) for a in sys.argv[1:]])
+    main("goc" if "--goc" in sys.argv else "cao" if "--cao" in sys.argv else "xy")

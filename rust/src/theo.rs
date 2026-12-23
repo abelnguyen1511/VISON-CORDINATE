@@ -11,7 +11,6 @@ use crate::mat_na::MatNa;
 use crate::nep::Nep;
 use crate::quanh_go::{CHUA_BIET, CO_VAT, NEN};
 use crate::tach::{AnhYuv, Manh};
-use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
@@ -338,6 +337,8 @@ pub struct VatXuat {
     pub mau: [f32; 3],
     /// Đã nhìn từ mấy góc
     pub so_goc: usize,
+    /// Mép chân thấy rõ được mấy phần (0..1): chân bị che thì khó biết vật đứng xa hay gần
+    pub chan_ro: f64,
 }
 
 pub struct Vat {
@@ -366,11 +367,15 @@ pub struct Vat {
     lo: f64,
     /// Lần xét gần nhất còn nhìn thấy bao nhiêu phần của vật
     con: f64,
+    /// Mép chân thấy rõ được mấy phần, tính lúc nhìn rõ nhất ở chỗ đang đứng
+    chan_ro: f64,
     /// Chỗ nằm yên gần nhất
     nam: ViTri,
     /// Đã xét xong từ lúc chỗ này yên trở lại: chừng nào còn yên thì khỏi xét nữa
     da_xet: bool,
-    lich: VecDeque<(f64, ViTri)>,
+    /// Lần đo trước (giây, chỗ đứng), và chỗ gần nhất mà nó còn nhúc nhích thật
+    truoc: Option<(f64, ViTri)>,
+    neo: ViTri,
     dung: f64,
     xau: u32,
 }
@@ -582,6 +587,20 @@ fn thua(m: &MatNa, dg: &Bong) -> f64 {
     4.0 * n as f64 / dien_tich(dg).max(1.0)
 }
 
+/// Mép dưới của bóng có mấy phần nằm cạnh chỗ nhìn rõ (0..1), phần còn lại bị vật khác hay tay che.
+fn chan_ro(m: &MatNa, dg: &Bong) -> f64 {
+    const N: usize = 24;
+    let b = bao(dg, 0.0);
+    let ro = (1..N).filter(|i| {
+        let x = b[0] as f64 + (b[2] - b[0]) as f64 * *i as f64 / N as f64;
+        // chỗ thấp nhất của bóng trên cột pixel này
+        let day = dg.iter().flat_map(|d| d.iter().zip(d.iter().cycle().skip(1))).filter(|(p, q)| (p.0 <= x) != (q.0 <= x)).map(|(p, q)| p.1 + (q.1 - p.1) * (x - p.0) / (q.0 - p.0)).fold(f64::MIN, f64::max);
+        let (j, k) = (day as i32 + 3 - m.y0, x as i32 - m.x0);
+        day > f64::MIN && j >= 0 && k >= 0 && (j as usize) < m.h && (k as usize) < m.w && m.ro[j as usize * m.w + k as usize] > 0
+    }).count();
+    ro as f64 / (N - 1) as f64
+}
+
 fn dien_tich(dg: &Bong) -> f64 {
     dg.iter().map(|d| tam_da_giac(d).2).sum()
 }
@@ -602,6 +621,12 @@ const NHO: f64 = 20.0;
 const DU_YEN: u16 = 9;
 /// Xê dịch ít hơn chừng này (ô, radian) là do nhiễu.
 const NHIEU: (f64, f64) = (0.035, 0.03);
+/// Vận tốc bám theo hiệu hai lần đo mạnh chừng nào. Đo trên phim (so_loc.py): đường thẳng qua 0,22 giây thì trễ, lúc vật dừng còn báo lố
+/// cả centimet; bám nhanh thế này đoán trước 70 ms đúng hơn gần gấp đôi.
+const BAM: f64 = 0.8;
+/// Vật ở trên không: xa gần chỉ suy ra được từ bóng to hay nhỏ nên rung gấp mấy lần chiều ngang. Lọc riêng chiều này: (chỗ đứng, vận tốc). Góc cũng vậy.
+const BAM_XA: (f64, f64) = (0.35, 0.1);
+const BAM_GOC: (f64, f64) = (0.6, 0.25);
 
 #[derive(Default)]
 pub struct SoVat {
@@ -631,7 +656,7 @@ impl SoVat {
                 }
             }
         }
-        let cd = CaiDat::default();
+        let (cd, o) = (CaiDat::default(), k.tt.tam());
         let mut da_nhan = vec![false; n + 2];
         // mảng nào còn dính vật chưa khớp thì chưa xét phần dư của nó
         let mut chua_yen = vec![false; n + 2];
@@ -648,7 +673,7 @@ impl SoVat {
             if yen >= DU_YEN && self.ds[i].da_xet {
                 let v = &mut self.ds[i];
                 (v.thay, v.do_luc) = (k.luc, k.luc);
-                v.v = [0.0; 4];
+                (v.v, v.truoc) = ([0.0; 4], Some((k.luc, v.vt)));
                 if v.tinh_trang == TinhTrang::Dong {
                     v.tinh_trang = TinhTrang::Yen;
                 }
@@ -693,7 +718,9 @@ impl SoVat {
             });
             let Some((m, dinh, mu)) = kq else {
                 s.inspect(|&s| chua_yen[s] = true);
-                v.da_xet = false;
+                // chưa bỏ vội, nhưng không còn thấy thì không được báo tiếp vận tốc cũ
+                (v.da_xet, v.con, v.tinh_trang) = (false, 0.0, TinhTrang::Che);
+                (v.v, v.truoc) = ([0.0; 4], None);
                 continue;
             };
             let Some(m) = m else {
@@ -712,11 +739,12 @@ impl SoVat {
                 v.lech0 += 0.1 * (cu - v.lech0);
             }
             let dang_nhac = v.vt.z > 0.0;
-            if !mu && (e > nguong || dang_nhac && e > v.lech0 + 0.7 * sai || dinh && e > v.lech0 + 1.2 * sai) {
+            if !mu && (e > nguong || dang_nhac || dinh && e > v.lech0 + 1.2 * sai) {
                 // đứng trên mặt gỗ thì không khớp hẳn: có thể đã bị nhấc lên. Vật nhấc lên trông hao hao vật bị đẩy ra xa, chỉ khác là không nhỏ đi
                 let t = [ViTri { z: v.vt.z.max(0.5), ..v.vt }, ViTri { z: v.vt.z.max(1.0), ..moi }].map(|d| do_cho(&v.hinh, &d, k.tt, &m, true));
                 let t = if t[0].1 < t[1].1 + 0.3 * sai { t[0] } else { t[1] };
-                if t.1 < if dang_nhac { e - 0.3 * sai } else { 0.7 * e } && t.0.z > 0.25 && k.hop_ly(&t.0) {
+                // đã rời gỗ thì cứ theo đường trên không cho tới lúc chạm gỗ: đứng trên gỗ mà lùi ra xa một chút cũng cho cái bóng gần y hệt
+                if t.1 < if dang_nhac { e + 0.1 * sai } else { 0.7 * e } && t.0.z > 0.25 && k.hop_ly(&t.0) {
                     (moi, e) = t;
                 }
             }
@@ -724,9 +752,20 @@ impl SoVat {
                 v.che(k.luc);
                 continue;
             }
+            // ra khỏi vùng nhìn rõ, chỉ còn một mẩu: khớp vào đâu cũng được
+            if moi != v.vt {
+                let d = bong(&v.hinh, &moi, k.tt);
+                if k.duoi_bong(&d).1 < 0.12 * dien_tich(&d) {
+                    v.che(k.luc);
+                    continue;
+                }
+                v.chan_ro = chan_ro(&m, &d);
+            } else {
+                v.chan_ro = v.chan_ro.max(chan_ro(&m, dg));
+            }
             v.lech = e;
             v.xau = if e > nguong { v.xau + 1 } else { 0 };
-            v.dat_cho(moi, k.luc);
+            v.dat_cho(moi, k.luc, &o, (nguong / e.max(1e-6)).clamp(0.25, 1.0));
             if !ngoai && v.tinh_trang == TinhTrang::Yen {
                 v.lo += 0.3 * (p[0] - v.lo);
             }
@@ -825,9 +864,10 @@ impl SoVat {
                     self.ke += 1;
                     v.so = self.ke;
                 }
-                v.lich.clear();
-                v.dat_cho(kq.0, k.luc);
-                (v.lech, v.xau, v.con, v.da_xet, v.v) = (kq.1, 0, 1.0, false, [0.0; 4]);
+                v.truoc = None;
+                v.v = [0.0; 4];
+                v.dat_cho(kq.0, k.luc, &k.tt.tam(), 1.0);
+                (v.lech, v.xau, v.con, v.da_xet) = (kq.1, 0, 1.0, false);
                 self.ds.push(v);
                 self.ds.sort_by_key(|v| v.so);
                 return false;
@@ -842,6 +882,7 @@ impl SoVat {
             v.thay = luc;
             if v.tinh_trang != TinhTrang::Che {
                 v.do_luc = luc;
+                v.truoc = Some((luc, v.vt));
             }
         }
         self.bo_mat(luc);
@@ -871,11 +912,12 @@ impl SoVat {
         self.ban_ke += 1;
         let (hinh, vt) = h.chuan();
         let lech0 = lech_bong(&hinh, &vt, &g.tt, &g.m);
-        let thua = thua(&g.m, &bong(&hinh, &vt, &g.tt));
+        let dg = bong(&hinh, &vt, &g.tt);
+        let (thua, chan_ro) = (thua(&g.m, &dg), chan_ro(&g.m, &dg));
         let cu = GocCu { tt: g.tt, m: g.m, cao: g.cao, nep: g.nep };
         Vat {
             so: 0, ban: self.ban_ke, hinh, vt, nam: vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu],
-            can_dung: false, thua, lo: 0.02, con: 1.0, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0,
+            can_dung: false, thua, lo: 0.02, con: 1.0, chan_ro, da_xet: false, truoc: None, neo: vt, dung: luc - 1.0, xau: 0,
         }
     }
 
@@ -931,10 +973,10 @@ impl SoVat {
         let goc = m[3].atan2(m[0]);
         let nguoc = nghich_dao(m);
         for v in &mut self.ds {
-            v.lich.clear();
+            v.truoc = None;
             v.v = [0.0; 4];
             v.thay = luc;
-            for t in [&mut v.vt, &mut v.nam] {
+            for t in [&mut v.vt, &mut v.nam, &mut v.neo] {
                 (t.x, t.y) = chieu(m, t.x, t.y);
                 t.goc = gon_goc(t.goc + goc);
             }
@@ -969,41 +1011,38 @@ impl Vat {
         self.thay = luc;
         self.tinh_trang = TinhTrang::Che;
         self.v = [0.0; 4];
-        self.lich.clear();
+        self.truoc = None;
     }
 
-    fn dat_cho(&mut self, mut moi: ViTri, luc: f64) {
+    /// Nhận chỗ đứng vừa đo. o: chỗ đặt camera. tin: khớp tốt thì 1, khớp kém thì nhỏ dần.
+    fn dat_cho(&mut self, mut moi: ViTri, luc: f64, o: &V3, tin: f64) {
         // góc: trong các góc trông giống hệt nhau, lấy góc gần góc cũ nhất cho số khỏi nhảy
         let d = self.hinh.doi_xung();
         if d > 0.0 {
             moi.goc -= ((moi.goc - self.vt.goc) / d).round() * d;
         }
         (self.thay, self.do_luc) = (luc, luc);
-        let (dx, dg, dz) = ((moi.x - self.vt.x).hypot(moi.y - self.vt.y), (moi.goc - self.vt.goc).abs(), (moi.z - self.vt.z).abs());
-        let nhuc_nhich = dx > NHIEU.0 || dg > NHIEU.1 || dz > 0.15;
-        if nhuc_nhich {
-            self.dung = luc;
-            self.vt = moi;
+        let n = &self.neo;
+        if (moi.x - n.x).hypot(moi.y - n.y) > NHIEU.0 || gon_goc(moi.goc - n.goc).abs() > NHIEU.1 || (moi.z - n.z).abs() > 0.15 {
+            (self.neo, self.dung) = (moi, luc);
         }
-        self.lich.push_back((luc, self.vt));
-        while self.lich.front().is_some_and(|t| luc - t.0 > 0.22) {
-            self.lich.pop_front();
-        }
-        // vận tốc: đường thẳng khớp với các chỗ đứng gần đây
         let yen = luc - self.dung > 0.12;
-        self.v = [0.0; 4];
-        if !yen && self.lich.len() >= 3 {
-            let n = self.lich.len() as f64;
-            let tb = self.lich.iter().map(|t| t.0).sum::<f64>() / n;
-            let s: f64 = self.lich.iter().map(|t| (t.0 - tb).powi(2)).sum();
-            if s > 1e-6 {
-                for (t, p) in &self.lich {
-                    for (v, x) in self.v.iter_mut().zip([p.x, p.y, p.z, p.goc]) {
-                        *v += (t - tb) * x / s;
-                    }
+        if yen {
+            // nằm im thì số không được rung theo nhiễu
+            self.v = [0.0; 4];
+        } else {
+            if let Some((t, p)) = self.truoc.filter(|t| luc > t.0 && luc - t.0 < 0.2) {
+                let dt = luc - t;
+                if moi.z > 0.0 {
+                    moi = self.bam_tren_khong(&p, moi, dt, o, tin);
+                } else {
+                    let d = [moi.x - p.x, moi.y - p.y, moi.z - p.z, gon_goc(moi.goc - p.goc)];
+                    self.v.iter_mut().zip(d).for_each(|(v, d)| *v += BAM * (d / dt - *v));
                 }
             }
+            self.vt = moi;
         }
+        self.truoc = Some((luc, self.vt));
         self.tinh_trang = if self.vt.z > 0.3 { TinhTrang::Nhac } else if yen { TinhTrang::Yen } else { TinhTrang::Dong };
         self.vt.goc = gon_goc(self.vt.goc);
         if self.tinh_trang == TinhTrang::Yen {
@@ -1011,8 +1050,26 @@ impl Vat {
         }
     }
 
+    /// Lọc chỗ đứng của vật đang ở trên không: chiều ngang tia nhìn thì tin hẳn lần đo, chiều xa gần thì bám từ từ. p: chỗ đứng `dt` giây trước.
+    fn bam_tren_khong(&mut self, p: &ViTri, moi: ViTri, dt: f64, o: &V3, tin: f64) -> ViTri {
+        let doan = [p.x + self.v[0] * dt, p.y + self.v[1] * dt, p.z + self.v[2] * dt];
+        let e = [moi.x - doan[0], moi.y - doan[1], moi.z - doan[2]];
+        let d = [moi.x - o[0], moi.y - o[1], moi.z + 0.5 * self.hinh.cao() - o[2]];
+        let xa = crate::hinh_hoc::cham(&e, &d) / crate::hinh_hoc::cham(&d, &d).max(1e-9);
+        let mut kq = doan;
+        for i in 0..3 {
+            let (doc, ngang) = (xa * d[i], e[i] - xa * d[i]);
+            kq[i] += tin.max(0.5) * ngang + tin * BAM_XA.0 * doc;
+            self.v[i] += tin * (BAM * ngang + BAM_XA.1 * doc) / dt;
+        }
+        let dg = p.goc + self.v[3] * dt;
+        let e = gon_goc(moi.goc - dg);
+        self.v[3] += tin * BAM_GOC.1 * e / dt;
+        ViTri { x: kq[0], y: kq[1], z: kq[2].max(0.0), goc: dg + tin * BAM_GOC.0 * e }
+    }
+
     pub fn xuat(&self) -> VatXuat {
-        VatXuat { so: self.so, ban: self.ban, hinh: self.hinh.clone(), vt: self.vt, v: self.v, tinh_trang: self.tinh_trang, tu: self.tu, do_luc: self.do_luc, lech: self.lech, mau: self.mau.giua, so_goc: self.goc.len() }
+        VatXuat { so: self.so, ban: self.ban, hinh: self.hinh.clone(), vt: self.vt, v: self.v, tinh_trang: self.tinh_trang, tu: self.tu, do_luc: self.do_luc, lech: self.lech, mau: self.mau.giua, so_goc: self.goc.len(), chan_ro: self.chan_ro }
     }
 
     /// Các khối ở chỗ đứng hiện tại (chưa kể độ cao z của vật).
