@@ -8,9 +8,11 @@ use crate::hinh_hoc::{chieu, nghich_dao, nhan, nhan_v, TuThe, M3, V3};
 use crate::hinh_vat::HinhVat;
 use crate::khop::{nelder_mead, CaiDat, Dang, GocNhin, Khoi};
 use crate::mat_na::MatNa;
+use crate::nep::Nep;
 use crate::tach::{AnhYuv, Manh};
 use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 /// Chỗ đứng của vật: tâm (x, y), đáy cao z so với mặt gỗ, góc xoay quanh trục đứng. Đơn vị ô và radian.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -224,33 +226,31 @@ fn o_mau(y: u8, u: u8, v: u8) -> usize {
 
 impl MauVat {
     pub fn hoc(a: &AnhYuv, m: &MatNa) -> MauVat {
-        let mut dem = vec![0u32; 16 * 32 * 32];
-        let (mut n, mut ds) = (0u32, vec![]);
-        for j in (2..m.h.saturating_sub(2)).step_by(2) {
-            for i in (2..m.w.saturating_sub(2)).step_by(2) {
-                let k = j * m.w + i;
-                if m.m[k] == 0 || m.m[k - 2] == 0 || m.m[k + 2] == 0 || m.m[k - 2 * m.w] == 0 || m.m[k + 2 * m.w] == 0 {
-                    continue;
-                }
-                let (x, y) = ((m.x0 + i as i32) as usize, (m.y0 + j as i32) as usize);
-                if x >= a.w || y >= a.h {
-                    continue;
-                }
-                let q = (y / 2 * (a.w / 2) + x / 2) * 2;
-                let c = [a.y[y * a.w + x], a.uv[q], a.uv[q + 1]];
-                dem[o_mau(c[0], c[1], c[2])] += 1;
-                n += 1;
-                ds.push(c);
+        // mép mặt nạ hay lẫn chút gỗ (gỗ lại gần giống màu da tay): lấy phần sâu bên trong, vật mảnh quá thì mới lấy sát mép
+        let mut ds = vec![];
+        for le in [6, 4, 2] {
+            ds = Self::lay_mau(a, m, le);
+            if ds.len() >= 300 {
+                break;
             }
         }
+        let mut dem = vec![[0u32; 4]; 16 * 32 * 32];
+        for c in &ds {
+            let o = &mut dem[o_mau(c[0], c[1], c[2])];
+            o[0] += 1;
+            (0..3).for_each(|i| o[i + 1] += c[i] as u32);
+        }
         let mut co = vec![false; dem.len()];
-        let nguong = (n / 400).max(1);
-        for (k, _) in dem.iter().enumerate().filter(|t| *t.1 >= nguong) {
-            let (y, u, v) = ((k >> 10) as i32, (k >> 5 & 31) as i32, (k & 31) as i32);
-            for (a, b, c) in (-1..=1).flat_map(|a| (-1..=1).flat_map(move |b| (-1..=1).map(move |c| (a, b, c)))) {
-                let (y, u, v) = (y + a, u + b, v + c);
-                if (0..16).contains(&y) && (0..32).contains(&u) && (0..32).contains(&v) {
-                    co[((y << 10) | (u << 5) | v) as usize] = true;
+        let nguong = (ds.len() as u32 / 200).max(1);
+        for o in dem.iter().filter(|o| o[0] >= nguong) {
+            let c = [1, 2, 3].map(|i| o[i] as f32 / o[0] as f32);
+            // cùng một chỗ trên vật, lúc sáng lúc khuất bóng tay: độ sáng và độ đậm màu cùng nhân một hệ số
+            for s in [1.12, 1.0, 0.88, 0.76, 0.64] {
+                let c = [16.0 + (c[0] - 16.0) * s, 128.0 + (c[1] - 128.0) * s, 128.0 + (c[2] - 128.0) * s];
+                for k in 0..27 {
+                    let d = [k / 9 - 1, k / 3 % 3 - 1, k % 3 - 1];
+                    let [y, u, v] = [(c[0], d[0], 9.0), (c[1], d[1], 4.5), (c[2], d[2], 4.5)].map(|(c, d, r)| (c + d as f32 * r).clamp(0.0, 255.0) as u8);
+                    co[o_mau(y, u, v)] = true;
                 }
             }
         }
@@ -263,6 +263,23 @@ impl MauVat {
             *v.select_nth_unstable(k).1 as f32
         });
         MauVat { co, giua }
+    }
+
+    /// Màu của các điểm nằm sâu trong mặt nạ ít nhất `le` pixel.
+    fn lay_mau(a: &AnhYuv, m: &MatNa, le: usize) -> Vec<[u8; 3]> {
+        let mut ds = vec![];
+        for j in (le..m.h.saturating_sub(le)).step_by(2) {
+            for i in (le..m.w.saturating_sub(le)).step_by(2) {
+                let k = j * m.w + i;
+                let (x, y) = ((m.x0 + i as i32) as usize, (m.y0 + j as i32) as usize);
+                if m.m[k] == 0 || m.m[k - le] == 0 || m.m[k + le] == 0 || m.m[k - le * m.w] == 0 || m.m[k + le * m.w] == 0 || x >= a.w || y >= a.h {
+                    continue;
+                }
+                let q = (y / 2 * (a.w / 2) + x / 2) * 2;
+                ds.push([a.y[y * a.w + x], a.uv[q], a.uv[q + 1]]);
+            }
+        }
+        ds
     }
 
     #[inline]
@@ -294,6 +311,7 @@ pub struct GocCu {
     pub tt: TuThe,
     pub m: MatNa,
     pub cao: Option<Vec<f32>>,
+    pub nep: Option<Arc<Nep>>,
 }
 
 /// Một vật lúc công bố ra ngoài.
@@ -341,6 +359,8 @@ pub struct Vat {
     pub can_dung: bool,
     /// Lúc dựng hình, mặt nạ thừa ra ngoài bóng bao nhiêu (so với diện tích bóng)
     thua: f64,
+    /// Lúc nằm yên nhìn rõ, bao nhiêu phần bóng là gỗ trống (bóng không bao giờ khít hẳn)
+    lo: f64,
     /// Đã xét xong từ lúc chỗ này yên trở lại: chừng nào còn yên thì khỏi xét nữa
     da_xet: bool,
     lich: VecDeque<(f64, ViTri)>,
@@ -393,7 +413,7 @@ impl Khung<'_> {
     }
 
     /// Dưới bóng của vật có những mảng nào: phần của từng mảng (0 là gỗ trống), tính theo diện tích phần bóng nằm trên gỗ.
-    fn duoi_bong(&self, dg: &[Vec<(f64, f64)>]) -> Vec<f64> {
+    fn duoi_bong(&self, dg: &[Vec<(f64, f64)>]) -> (Vec<f64>, f64) {
         let mut dem = vec![0f64; self.ds.len() + 1];
         let mut tong = 0.0;
         for d in dg {
@@ -407,7 +427,7 @@ impl Khung<'_> {
             });
         }
         dem.iter_mut().for_each(|v| *v /= f64::max(tong, 1.0));
-        dem
+        (dem, 2.0 * tong)
     }
 
     /// Mặt nạ của vật trong mảng số `so`. mau: mảng dính cả thứ khác thì chỉ lấy phần cùng màu với vật, phần còn lại coi như chưa rõ.
@@ -440,6 +460,22 @@ impl Khung<'_> {
             });
         }
         MatNa::moi(x0, y0, w, h, m, ro)
+    }
+
+    /// Phần của mảng `so` nằm ngoài khung này giống màu vật bao nhiêu. Giống nhiều tức là màu không giúp tách vật khỏi tay.
+    fn giong_ngoai(&self, so: u8, khung: &[i32; 4], mau: &MauVat) -> f64 {
+        let g = &self.ds[so as usize - 1].khung;
+        let (mut n, mut t) = (0, 0);
+        for y in (2 * g.y0 as i32..2 * g.y1 as i32).step_by(4) {
+            for x in (2 * g.x0 as i32..2 * g.x1 as i32).step_by(4) {
+                if self.so(x, y) == so && !(khung[0]..khung[2]).contains(&x) | !(khung[1]..khung[3]).contains(&y) {
+                    let (a, b, c) = self.mau(x, y);
+                    n += 1;
+                    t += mau.giong(a, b, c) as i32;
+                }
+            }
+        }
+        if n < 30 { 0.0 } else { t as f64 / n as f64 }
     }
 
     /// Phần của mảng `so` nằm ngoài bóng của các vật đã biết: (tổng số pixel, khung của phần to nhất).
@@ -518,7 +554,8 @@ impl SoVat {
     pub fn cap_nhat(&mut self, k: &Khung) -> Vec<ChuaRo> {
         let n = k.ds.len();
         let mut dang_bong: Vec<Bong> = self.ds.iter().map(|v| bong(&v.hinh, &v.vt, k.tt)).collect();
-        let phu: Vec<Vec<f64>> = dang_bong.iter().map(|d| k.duoi_bong(d)).collect();
+        // vật cao đứng gần mép xa thì phần lớn bóng nằm ngoài tấm gỗ, chỗ không so được: chỉ tính phần trên gỗ
+        let (phu, tren_go): (Vec<Vec<f64>>, Vec<f64>) = dang_bong.iter().map(|d| k.duoi_bong(d)).unzip();
         // mảng nào dính tới những vật nào
         let mut cua: Vec<Vec<usize>> = vec![vec![]; n + 1];
         for (i, p) in phu.iter().enumerate() {
@@ -535,7 +572,7 @@ impl SoVat {
         for i in 0..self.ds.len() {
             let (p, dg) = (&phu[i], &dang_bong[i]);
             let s = (1..=n).max_by(|&a, &b| p[a].total_cmp(&p[b])).filter(|&s| p[s] > 0.12);
-            let dt = dien_tich(dg);
+            let dt = tren_go[i].max(1.0);
             // quanh vật không có gì đổi từ lần xét trước thì nó vẫn ở đó, số giữ nguyên tuyệt đối
             let yen = (k.yen)(bao(dg, 8.0));
             if yen >= DU_YEN && self.ds[i].da_xet {
@@ -561,8 +598,13 @@ impl SoVat {
                     let to = 4.0 * g.n as f64;
                     let dinh = k.ngoai[s - 1] || cua[s].len() > 1 || to > 1.35 * dt;
                     // một mình nó: lấy trọn mảng; dính với thứ khác: chỉ lấy phần cùng màu, quanh chỗ cũ
-                    let b = bao(dg, 0.35 * dt.sqrt() + 24.0);
+                    let b = bao(dg, 0.35 * dien_tich(dg).sqrt() + 24.0);
                     let kh = if dinh { b } else { let g = [2 * g.x0 as i32 - 6, 2 * g.y0 as i32 - 6, 2 * g.x1 as i32 + 6, 2 * g.y1 as i32 + 6]; [g[0].min(b[0]), g[1].min(b[1]), g[2].max(b[2]), g[3].max(b[3])] };
+                    // tay che lên mà cùng màu với vật: không biết đâu là vật. Vật dời chỗ thì ở chỗ cũ phải lộ gỗ ra; chưa lộ thì nó còn ở đó
+                    if k.ngoai[s - 1] && p[0] < v.lo + 0.04 && k.giong_ngoai(s as u8, &bao(dg, 0.5 * dien_tich(dg).sqrt() + 10.0), &v.mau) > 0.25 {
+                        v.che(k.luc);
+                        continue;
+                    }
                     let m = k.mat_na(s as u8, kh, dinh.then_some(&v.mau), &khac);
                     let ok = m.dien_tich > if dinh { 0.4 * dt } else { 0.3 * dt };
                     da_nhan[s] = !k.ngoai[s - 1];
@@ -573,7 +615,7 @@ impl SoVat {
                     let g = &k.ds[t - 1].khung;
                     let m = k.mat_na(t as u8, [2 * g.x0 as i32 - 6, 2 * g.y0 as i32 - 6, 2 * g.x1 as i32 + 6, 2 * g.y1 as i32 + 6], None, &[]);
                     let e = v.mau.khac(&MauVat::hoc(k.anh, &m));
-                    ((m.dien_tich / dt).ln().abs() < 0.6 && e < 14.0).then_some((e, t, m))
+                    ((m.dien_tich / dien_tich(dg)).ln().abs() < 0.6 && e < 14.0).then_some((e, t, m))
                 }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, t, m)| {
                     da_nhan[t] = true;
                     (m, false, true)
@@ -612,6 +654,9 @@ impl SoVat {
             v.lech = e;
             v.xau = if e > nguong { v.xau + 1 } else { 0 };
             v.dat_cho(moi, k.luc);
+            if !dinh && v.tinh_trang == TinhTrang::Yen {
+                v.lo += 0.3 * (p[0] - v.lo);
+            }
             if let Some(s) = s.filter(|_| v.xau > 0 || v.tinh_trang != TinhTrang::Yen) {
                 chua_yen[s] = true;
             }
@@ -670,7 +715,7 @@ impl SoVat {
         let thua = thua(&g.m, &bong(&hinh, &vt, &g.tt));
         let gan = |v: &Vat| (v.vt.x - vt.x).hypot(v.vt.y - vt.y);
         let r = hinh.cac.iter().map(|k| k.ban_kinh()).fold(0.3, f64::max);
-        let cu = GocCu { tt: g.tt, m: g.m, cao: g.cao };
+        let cu = GocCu { tt: g.tt, m: g.m, cao: g.cao, nep: g.nep };
         // cùng chỗ mà khác hẳn màu: vật cũ đã bị thay bằng vật khác
         if let Some(i) = self.ds.iter().position(|v| gan(v) < 0.5 * r && v.can_dung && v.mau.khac(&mau) > 25.0) {
             let v = self.ds.remove(i);
@@ -697,7 +742,7 @@ impl SoVat {
                 self.ke
             }
         };
-        self.ds.push(Vat { so, ban, hinh, vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu], can_dung: false, thua, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0 });
+        self.ds.push(Vat { so, ban, hinh, vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu], can_dung: false, thua, lo: 0.02, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0 });
         self.ds.sort_by_key(|v| v.so);
         so
     }
@@ -721,6 +766,10 @@ impl SoVat {
 }
 
 impl GocCu {
+    pub fn goc_nhin(&self) -> GocNhin {
+        GocNhin { nep: self.nep.clone(), ..GocNhin::moi(self.tt, self.m.clone(), self.cao.as_deref()) }
+    }
+
     /// Hai góc nhìn khác nhau bao nhiêu (radian), tính theo hướng nhìn xuống tấm gỗ.
     pub fn lech(&self, t: &TuThe) -> f64 {
         let f = |t: &TuThe| -> V3 { [t.r[6], t.r[7], t.r[8]] };

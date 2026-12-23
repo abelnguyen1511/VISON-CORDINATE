@@ -1,5 +1,6 @@
 """Gọi lõi Rust (libtam_go.so) từ các bản thử nghiệm."""
 import ctypes as C
+import os
 
 import numpy as np
 
@@ -9,7 +10,8 @@ from mo_phong import _p, _so
 _so.kh_goc.restype = C.c_void_p
 _so.kh_khop.restype = C.c_int
 TEN = ("hộp", "trụ", "cầu", "bầu dục", "trụ nằm", "nón", "vòm", "cốc", "vòng", "nêm")
-CAI_DAT = dict(sai_mep=.35, tin_cao=1.7, sai_cao=.08, tin_he=.25, tron=.8)
+CAI_DAT = dict(sai_mep=.35, tin_cao=1.7, sai_cao=.08, tin_he=.25, tron=.8, tin_nep=1., nep_giua=.7, que=1.5)
+CAI_DAT.update((k, float(v)) for k, v in (a.split("=") for a in os.environ.get("TAM_GO_CD", "").split()))     # để dò thông số
 
 
 def goc(H, K, nhan, so, cao=None):
@@ -56,12 +58,12 @@ def tu_do(g, V, kieu):
     return (z < dinh) | ((z < BUOC) & (dinh > 0))
 
 
-def dung(a_yuv, H, K, nhan, cao, toi_da=64):
+def dung(a_yuv, H, K, nhan, cao, toi_da=64, **cd):
     """Dựng hình mọi vật trên ảnh, tách vật che nhau: (ảnh số của vật đã đánh lại, danh sách hình)."""
     y, uv = a_yuv
     nhan, r = np.ascontiguousarray(nhan, np.uint8).copy(), np.zeros((toi_da, 32))
     H, K, cao = np.ascontiguousarray(H, np.float64), np.ascontiguousarray(K, np.float64), np.ascontiguousarray(cao, np.float32)
-    n = _so.pt_dung(_p(y), _p(uv), nhan.shape[1], nhan.shape[0], _p(H), _p(K), _p(nhan), _p(cao), _p(r), toi_da)
+    n = _so.pt_dung(_p(y), _p(uv), nhan.shape[1], nhan.shape[0], _p(H), _p(K), _p(nhan), _p(cao), _p(np.array(list({**CAI_DAT, **cd}.values()), np.float64)), _p(r), toi_da)
     return nhan, [doc_hinh(x) for x in r[:n]]
 
 

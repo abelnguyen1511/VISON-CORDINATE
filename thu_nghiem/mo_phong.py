@@ -98,13 +98,13 @@ def den(huong=(-.3, .4, 1.), deu=.55, rong=.25, manh=1.):
     return Den(f3(*h), deu, rong, manh)
 
 
-def ve(nen, H, K, ds, d=None, mau_phu=2, mo=.8, nhieu=1.6, rng=None):
+def ve(nen, H, K, ds, d=None, mau_phu=2, mo=.8, nhieu=1.6, rng=None, thua=1):
     """Dựng cảnh lên ảnh trống `nen` (B, G, R). Trả về (ảnh, độ cao từng điểm ảnh, số của vật từng điểm ảnh)."""
     h, w = nen.shape[:2]
     H, K, nen = np.ascontiguousarray(H, np.float64), np.ascontiguousarray(K, np.float64), np.ascontiguousarray(nen)
     a, cao, so = np.empty((h, w, 3), np.uint8), np.empty((h, w), np.float32), np.empty((h, w), np.uint8)
     g, d = dong_goi(ds), d or den()
-    _so.gl_ve(_p(H), _p(K), _p(nen), w, h, g, len(g), C.byref(d), mau_phu, _p(a), _p(cao), _p(so))
+    _so.gl_ve(_p(H), _p(K), _p(nen), w, h, g, len(g), C.byref(d), mau_phu, thua, _p(a), _p(cao), _p(so))
     vung = cv2.dilate((np.abs(a.astype(np.int16) - nen).max(-1) > 0).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     if mo:                                                          # ảnh nền đã nhoè sẵn qua ống kính thật, chỉ phần vẽ thêm mới cần nhoè
         a = np.where(vung[..., None], cv2.GaussianBlur(a, (0, 0), mo), a)
@@ -112,6 +112,14 @@ def ve(nen, H, K, ds, d=None, mau_phu=2, mo=.8, nhieu=1.6, rng=None):
         rng = rng or np.random.default_rng(0)
         a = np.clip(a + rng.standard_normal(a.shape, np.float32) * nhieu, 0, 255).astype(np.uint8)
     return a, cao, so
+
+
+def camera_tt(H, K):
+    """(R, t): điểm p trên tấm gỗ (ô, z lên) nằm ở R p + t trong hệ trục camera."""
+    m = np.linalg.inv(K) @ H
+    m = m * np.sign(m[2, 2]) * 2 / (np.linalg.norm(m[:, 0]) + np.linalg.norm(m[:, 1]))
+    u, _, vt = np.linalg.svd(np.column_stack([m[:, 0], m[:, 1], np.cross(m[:, 0], m[:, 1])]))
+    return u @ vt, m[:, 2]
 
 
 def the_tich(ds, cot, hang, buoc=.2, cao=13., le=0.):

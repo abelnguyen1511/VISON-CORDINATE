@@ -135,9 +135,11 @@ fn chay() -> Result<(), String> {
     let dl = goc.join("du_lieu");
     let (k, d) = thong_so(&dl.join("cam.json"), c.cam)?;
     let luoi_2d = dl.join(format!("luoi_cam{}.json", c.cam));
+    // phát lại thì đợi một chút cho mạng đo độ sâu nạp xong
+    let bat_dau = cam::bay_gio() + 2.5;
     let mut nguon: Box<dyn cam::Nguon> = match (&c.xem_ke, &c.tep) {
         (Some(u), _) => Box::new(cam::XemKe::moi(u.clone(), luoi_2d.clone(), k)),
-        (_, Some(t)) => Box::new(cam::Tep::moi(t, true, c.lap)),
+        (_, Some(t)) => Box::new(cam::Tep::moi(t, bat_dau, c.lap)),
         _ => Box::new(cam::CamCsi::moi(c.cam, c.fps)),
     };
     if let Some(t) = &c.ghi {
@@ -161,6 +163,9 @@ fn chay() -> Result<(), String> {
     let may = Arc::new(May::moi(ch));
     let phat = Arc::new(phat::Phat::moi(hs, (!c.chia_se.is_empty()).then_some(&c.chia_se), ten, c.xem_ke.is_none() && c.tep.is_none(), may.ch.go_rieng.clone())?);
     let mut nhat_ky = c.nhat_ky.as_ref().map(|t| std::fs::File::create(t).map(std::io::BufWriter::new).map_err(|e| format!("{}: {e}", t.display()))).transpose()?;
+    if let (Some(f), Some(_)) = (&mut nhat_ky, &c.tep) {
+        writeln!(f, "{}", serde_json::json!({"bat_dau": bat_dau})).map_err(|e| e.to_string())?;
+    }
     unsafe {
         for s in [libc::SIGINT, libc::SIGTERM] {
             libc::signal(s, bao_dung as extern "C" fn(i32) as libc::sighandler_t);

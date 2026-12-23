@@ -55,6 +55,13 @@ pub struct DacTrung {
     pub lech_uv: (f32, f32),
 }
 
+impl DacTrung {
+    /// Điểm thứ k có màu như da tay không (vật đỏ cũng vậy).
+    pub fn la_da(&self, k: usize) -> bool {
+        self.do_[k] > 0.17 && self.mau[k] < 0.95
+    }
+}
+
 /// Lớp Y thu nhỏ một nửa, lấy phần trong khung k.
 fn nua(a: &AnhYuv, k: &Vung) -> Vec<f32> {
     let w = k.x1 - k.x0;
@@ -260,8 +267,8 @@ pub fn dac_trung(a: &AnhYuv, c: &Chuan) -> DacTrung {
 pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong, cao: impl FnOnce(&[u8]) -> Option<Vec<f32>>) -> (Vec<u8>, Vec<u8>) {
     let kh = &c.khung;
     let (w, h) = (kh.x1 - kh.x0, kh.y1 - kh.y0);
-    let (mut chac, mut hoi) = (vec![0u8; w * h], vec![0u8; w * h]);
-    chac.par_chunks_mut(w).zip(hoi.par_chunks_mut(w)).with_min_len(16).enumerate().for_each(|(j, (chac, hoi))| {
+    let (mut chac, mut hoi, mut go) = (vec![0u8; w * h], vec![0u8; w * h], vec![0u8; w * h]);
+    chac.par_chunks_mut(w).zip(hoi.par_chunks_mut(w)).zip(go.par_chunks_mut(w)).with_min_len(16).enumerate().for_each(|(j, ((chac, hoi), go))| {
         let hang = j * w..(j + 1) * w;
         let (mau, do_, sang, net, trong) = (&d.mau[hang.clone()], &d.do_[hang.clone()], &d.sang[hang.clone()], &d.net[hang.clone()], &c.trong[hang]);
         for i in 0..w {
@@ -271,12 +278,16 @@ pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong, cao: impl FnOnce(&[u8]) -> Optio
             let b = (m > 0.36) | ((m > 0.2) & (s > 0.87)) | (r > 0.17) | (s > 1.14) | (s < 0.5) | (t > 0.6 * n.net);
             chac[i] = a as u8 & trong[i];
             hoi[i] = b as u8 & trong[i];
+            // chắc chắn là mặt gỗ, có thể đang bị bóng che
+            go[i] = ((m < 0.25) & (r < 0.12) & (s > 0.5) & (s < 1.12) & (t < 0.4 * n.net)) as u8;
         }
     });
     let chac = mo(&chac, w, h, 1);
     let quanh = no(&chac, w, h, 12, 10);
     let mut m: Vec<u8> = chac.iter().zip(&quanh).zip(&hoi).map(|((a, b), c)| a | (b & c)).collect();
-    m = dong(&m, w, h, 2, 2);
+    // lấp khe hẹp, trừ khe nhìn thấy rõ mặt gỗ: đó là kẽ giữa hai vật đứng gần nhau
+    let day = dong(&m, w, h, 2, 2);
+    m.iter_mut().zip(day).zip(&go).for_each(|((m, d), g)| *m |= d & !g & 1);
     // từ đây trở đi có thể có phần thò ra ngoài khung
     let (fw, fh) = (c.anh.w / 2, c.anh.h / 2);
     let trai = |a: &[u8]| {
@@ -541,7 +552,7 @@ pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize, cao: impl FnOnce(
                     let k = y * w + x;
                     if nh[k] == s && (c.khung.x0..c.khung.x1).contains(&x) && (c.khung.y0..c.khung.y1).contains(&y) {
                         let k = (y - c.khung.y0) * (c.khung.x1 - c.khung.x0) + x - c.khung.x0;
-                        da += (d.do_[k] > 0.17 && d.mau[k] < 0.95) as usize;
+                        da += d.la_da(k) as usize;
                     }
                 }
             }

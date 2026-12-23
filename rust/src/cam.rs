@@ -196,51 +196,51 @@ impl Nguon for XemKe {
 }
 
 /// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo.
+/// Như camera thật: máy xử lý không kịp thì những khung đã trôi qua bị bỏ.
 pub struct Tep {
     thu_muc: std::path::PathBuf,
-    /// Phát đúng tốc độ thật hay nhanh hết mức
-    dung_nhip: bool,
+    /// Lúc phát khung đầu tiên (CLOCK_MONOTONIC)
+    goc: f64,
     lap: bool,
-    tep: Option<std::io::BufReader<std::fs::File>>,
+    tep: Option<std::fs::File>,
     co: (usize, usize),
     fps: f64,
     stt: u64,
-    goc: f64,
     dem: Vec<u8>,
 }
 
 impl Tep {
-    pub fn moi(thu_muc: &Path, dung_nhip: bool, lap: bool) -> Tep {
-        Tep { thu_muc: thu_muc.into(), dung_nhip, lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, goc: 0.0, dem: vec![] }
+    pub fn moi(thu_muc: &Path, goc: f64, lap: bool) -> Tep {
+        Tep { thu_muc: thu_muc.into(), goc, lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, dem: vec![] }
     }
 }
 
 impl Nguon for Tep {
     fn mo(&mut self) -> Result<Option<DaThang>, String> {
-        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(self.thu_muc.join("mo_ta.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        self.co = (j["rong"].as_u64().ok_or("thiếu rong")? as usize, j["cao"].as_u64().ok_or("thiếu cao")? as usize);
-        self.fps = j["fps"].as_f64().unwrap_or(30.0);
-        self.tep = Some(std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(self.thu_muc.join("hinh.nv12")).map_err(|e| e.to_string())?));
+        let t = self.thu_muc.join("mo_ta.json");
+        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&t).map_err(|e| format!("{}: {e}", t.display()))?).map_err(|e| e.to_string())?;
+        self.co = (j["rong"].as_u64().ok_or("mo_ta.json thiếu rong")? as usize, j["cao"].as_u64().ok_or("mo_ta.json thiếu cao")? as usize);
+        self.fps = j["fps"].as_f64().filter(|f| *f > 0.0).unwrap_or(30.0);
+        let t = self.thu_muc.join("hinh.nv12");
+        self.tep = Some(std::fs::File::open(&t).map_err(|e| format!("{}: {e}", t.display()))?);
         self.dem = vec![0; self.co.0 * self.co.1 * 3 / 2];
-        self.goc = if self.dung_nhip { bay_gio() } else { 0.0 };
-        self.stt = 0;
         Ok(m3(&j["H"]).zip(m3(&j["K"])).map(|(h, k)| DaThang { h, k, cot: j["cot"].as_i64().unwrap_or(19) as i32, hang: j["hang"].as_i64().unwrap_or(26) as i32 }))
     }
 
     fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
-        let t = self.tep.as_mut().ok_or("chưa mở")?;
-        if t.read_exact(&mut self.dem).is_err() {
-            if !self.lap {
-                return Ok(false);
-            }
-            std::io::Seek::rewind(t).map_err(|e| e.to_string())?;
-            t.read_exact(&mut self.dem).map_err(|e| e.to_string())?;
+        use std::os::unix::fs::FileExt;
+        let t = self.tep.as_ref().ok_or("chưa mở")?;
+        let co = self.dem.len().max(1) as u64;
+        let n = t.metadata().map_err(|e| e.to_string())?.len() / co;
+        // khung mới nhất camera đã chụp xong, tính tới lúc này
+        self.stt = self.stt.max(((bay_gio() - self.goc) * self.fps).max(0.0) as u64);
+        if n == 0 || (!self.lap && self.stt >= n) {
+            return Ok(false);
         }
+        t.read_exact_at(&mut self.dem, self.stt % n * co).map_err(|e| e.to_string())?;
         let luc = self.goc + self.stt as f64 / self.fps;
         self.stt += 1;
-        if self.dung_nhip {
-            std::thread::sleep(std::time::Duration::from_secs_f64((luc - bay_gio()).max(0.0)));
-        }
+        std::thread::sleep(std::time::Duration::from_secs_f64((luc - bay_gio()).max(0.0)));
         let (w, h) = self.co;
         let (y, uv) = self.dem.split_at(w * h);
         f(Lop { d: y, w, h, buoc: w }, Lop { d: uv, w: w / 2, h: h / 2, buoc: w }, luc);

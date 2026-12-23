@@ -324,12 +324,43 @@ pub struct Anh<'a> {
     pub id: &'a mut [u8],
 }
 
-/// Dựng cảnh lên ảnh nền `nen` (B, G, R, rộng w). `mau_phu` x `mau_phu` tia mỗi điểm ảnh.
-pub fn ve(h: &M3, k: &M3, nen: &[u8], w: usize, canh: &Canh, den: &Den, mau_phu: usize, ra: Anh) {
+/// Dựng cảnh lên ảnh nền `nen` (B, G, R, rộng w). `mau_phu` x `mau_phu` tia mỗi điểm ảnh. `thua` > 1: bóng đổ trên gỗ chỉ tính ở một
+/// phần `thua` số điểm ảnh mỗi chiều rồi nội suy, nhanh hơn nhiều khi có vật to như cánh tay.
+#[allow(clippy::too_many_arguments)]
+pub fn ve(h: &M3, k: &M3, nen: &[u8], w: usize, canh: &Canh, den: &Den, mau_phu: usize, thua: usize, ra: Anh) {
     let tt = TuThe::tu_h(h, k);
     let o = tt.tam().map(|v| v as f32);
     let n = mau_phu.max(1);
     let l = chuan(den.huong);
+    // độ sáng còn lại của mặt gỗ tại điểm p
+    let sang = |p: F3| {
+        let gan_vat = canh.vat.iter().any(|v| {
+            let e = tru(p, v.tam);
+            e[0].hypot(e[1]) < v.bk + 2.5 * (v.tam[2] + v.bk) + 1.5
+        });
+        if !gan_vat {
+            return 1.0;
+        }
+        let e = den.deu * canh.khuat(p, [0.0, 0.0, 1.0]) + (1.0 - den.deu) * canh.bong(p, l, den.rong);
+        // khe sát chân vật vẫn sáng một ít nhờ ánh sáng dội qua lại
+        (0.2 + 0.8 * e.max(0.0)).powf(1.0 / 2.2)
+    };
+    let nt = w / thua.max(1) + 2;
+    let luoi: Vec<f32> = if thua > 1 {
+        let ht = nen.len() / 3 / w / thua + 2;
+        (0..nt * ht).into_par_iter().map(|k| {
+            let d = chuan(tt.tia(((k % nt) * thua) as f64, ((k / nt) * thua) as f64).map(|v| v as f32));
+            if d[2] < -1e-6 { sang(cong(o, d, -o[2] / d[2])) } else { 1.0 }
+        }).collect()
+    } else {
+        vec![]
+    };
+    let noi_suy = |x: f32, y: f32| {
+        let (x, y) = (x.max(0.0) / thua as f32, y.max(0.0) / thua as f32);
+        let (i, j) = (x as usize, y as usize);
+        let (u, v, k) = (x - i as f32, y - j as f32, j * nt + i);
+        (luoi[k] * (1.0 - u) + luoi[k + 1] * u) * (1.0 - v) + (luoi[k + nt] * (1.0 - u) + luoi[k + nt + 1] * u) * v
+    };
     ra.mau.par_chunks_mut(w * 3).zip(ra.cao.par_chunks_mut(w)).zip(ra.id.par_chunks_mut(w)).enumerate().for_each(|(y, ((dong, cao), id))| {
         for x in 0..w {
             let nen = &nen[(y * w + x) * 3..][..3];
@@ -364,19 +395,7 @@ pub fn ve(h: &M3, k: &M3, nen: &[u8], w: usize, canh: &Canh, den: &Den, mau_phu:
                         id[x] = v.id;
                     }
                 } else {
-                    let mut s = 1.0;
-                    if het < 1e5 {
-                        let p = cong(o, d, het);
-                        let gan_vat = canh.vat.iter().any(|v| {
-                            let e = tru(p, v.tam);
-                            e[0].hypot(e[1]) < v.bk + 2.5 * (v.tam[2] + v.bk) + 1.5
-                        });
-                        if gan_vat {
-                            let e = den.deu * canh.khuat(p, [0.0, 0.0, 1.0]) + (1.0 - den.deu) * canh.bong(p, l, den.rong);
-                            // khe sát chân vật vẫn sáng một ít nhờ ánh sáng dội qua lại
-                            s = (0.2 + 0.8 * e.max(0.0)).powf(1.0 / 2.2);
-                        }
-                    }
+                    let s = if het >= 1e5 { 1.0 } else if thua > 1 { noi_suy(x as f32 + du as f32, y as f32 + dv as f32) } else { sang(cong(o, d, het)) };
                     // đo trên ảnh thật: trong bóng camera chỉ giảm độ sáng, còn U, V của gỗ gần như giữ nguyên
                     let toi = (s - 1.0) * (0.114 * nen[0] as f32 + 0.587 * nen[1] as f32 + 0.299 * nen[2] as f32);
                     for c in 0..3 {

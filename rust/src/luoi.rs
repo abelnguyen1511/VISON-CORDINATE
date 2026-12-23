@@ -10,6 +10,7 @@ pub const COT: i32 = 26;
 pub const HANG: i32 = 19;
 
 /// Ảnh xám, 0..255.
+#[derive(Clone)]
 pub struct Xam {
     pub w: usize,
     pub h: usize,
@@ -531,8 +532,8 @@ fn ti_le<'a>(ds: impl Iterator<Item = &'a Canh>, f: impl Fn(&Canh) -> bool) -> f
     t as f64 / n.max(1) as f64
 }
 
-/// Từ một mảng lưới đã khớp, lan dần ra tới khi hết đường kẻ.
-fn lan_ra(a: &Xam, h: &M3, v0: VungO) -> Option<(M3, VungO, Vec<Canh>)> {
+/// Từ một mảng lưới đã khớp, lan dần ra tới khi hết đường kẻ. nguong: đường kế tiếp phải thấy được chừng này phần mới lan tiếp.
+fn lan_ra(a: &Xam, h: &M3, v0: VungO, nguong: f64) -> Option<(M3, VungO, Vec<Canh>)> {
     const TOI_DA: i32 = 45;
     let (mut h, mut v) = (*h, v0);
     for _ in 0..30 {
@@ -560,7 +561,7 @@ fn lan_ra(a: &Xam, h: &M3, v0: VungO) -> Option<(M3, VungO, Vec<Canh>)> {
             let k = do_canh(a, &h, d, 4.0);
             let o_bien = |t: &Canh| if c < 2 { t.g.0 == bien as f64 } else { t.g.1 == bien as f64 };
             let ok = |t: &Canh| t.tot && t.e.abs() < 1.5 + 0.12 * t.cach;
-            if ti_le(k.iter().filter(|t| o_bien(t)), ok) > 0.35 && ti_le(k.iter().filter(|t| !o_bien(t)), ok) > 0.35 {
+            if ti_le(k.iter().filter(|t| o_bien(t)), ok) > nguong && ti_le(k.iter().filter(|t| !o_bien(t)), ok) > nguong {
                 v[c] += if c % 2 == 0 { -1 } else { 1 };
                 them = true;
             }
@@ -593,15 +594,69 @@ fn gan_truc(h: &M3, v: VungO) -> Luoi {
     kq.unwrap().1
 }
 
-/// Lan từ mảng v0 ra hết lưới. Chỉ nhận khi đếm đủ 26 x 19 ô: nhờ vậy biết chắc góc lưới ở đâu, không lệch đi một ô.
+/// Vật che mất nhiều đường kẻ nên lan chưa tới nơi, hoặc lan lố sang một vệt giống đường kẻ. Đã biết lưới có đúng 26 x 19 ô thì thử mọi cách đặt khung ấy quanh phần đã thấy: khung đúng có
+/// đường kẻ ở cả bốn mép (chỗ không bị che), còn ngoài mép thì không còn đường kế tiếp cùng các cạnh nối tới nó (vạch thước in ngoài mép chỉ có cạnh
+/// nối, không có đường kế tiếp).
+fn dien_not(a: &Xam, h: &M3, v: VungO) -> Option<VungO> {
+    // thiếu và lố tối đa bao nhiêu ô mỗi phía
+    const THIEU: i32 = 9;
+    const LO: i32 = 2;
+    let mut kq: Vec<(f64, VungO)> = vec![];
+    let g = [v[0] - THIEU - 1, v[1] + THIEU + 1, v[2] - THIEU - 1, v[3] + THIEU + 1];
+    let (w, cao) = ((g[1] - g[0] + 1) as usize, (g[3] - g[2] + 1) as usize);
+    // cạnh nào thấy được: [ngang, dọc], đánh số theo đầu nhỏ của cạnh
+    let mut tot = vec![[false; 2]; w * cao];
+    for t in do_canh(a, h, g, 4.0) {
+        let dung = t.g.1.fract() != 0.0;
+        let k = (t.g.1.floor() as i32 - g[2]) as usize * w + (t.g.0.floor() as i32 - g[0]) as usize;
+        tot[k][dung as usize] = t.tot && t.e.abs() < 1.5 + 0.12 * t.cach;
+    }
+    let o = |x: i32, y: i32, d: usize| tot[(y - g[2]) as usize * w + (x - g[0]) as usize][d] as i32 as f64;
+    // tỉ lệ cạnh thấy được trên đường ngang y (hay dọc x), và trên dải cạnh vuông góc nằm giữa hai đường kề nhau
+    let ngang = |x0: i32, x1: i32, y: i32| (x0..x1).map(|x| o(x, y, 0)).sum::<f64>() / (x1 - x0) as f64;
+    let doc = |x: i32, y0: i32, y1: i32| (y0..y1).map(|y| o(x, y, 1)).sum::<f64>() / (y1 - y0) as f64;
+    let dai_doc = |x0: i32, x1: i32, y: i32| (x0..=x1).map(|x| o(x, y, 1)).sum::<f64>() / (x1 - x0 + 1) as f64;
+    let dai_ngang = |x: i32, y0: i32, y1: i32| (y0..=y1).map(|y| o(x, y, 0)).sum::<f64>() / (y1 - y0 + 1) as f64;
+    for (nc, nr) in [(COT, HANG), (HANG, COT)] {
+        for x0 in (v[0] - THIEU).max(v[1] - LO - nc)..=(v[0] + LO).min(v[1] + THIEU - nc) {
+            for y0 in (v[2] - THIEU).max(v[3] - LO - nr)..=(v[2] + LO).min(v[3] + THIEU - nr) {
+                let (x1, y1) = (x0 + nc, y0 + nr);
+                let mep = [ngang(x0, x1, y0), ngang(x0, x1, y1), doc(x0, y0, y1), doc(x1, y0, y1)];
+                let ngoai = [
+                    ngang(x0, x1, y0 - 1).min(dai_doc(x0, x1, y0 - 1)), ngang(x0, x1, y1 + 1).min(dai_doc(x0, x1, y1)),
+                    doc(x0 - 1, y0, y1).min(dai_ngang(x0 - 1, y0, y1)), doc(x1 + 1, y0, y1).min(dai_ngang(x1, y0, y1)),
+                ];
+                if mep.iter().all(|m| *m > 0.2) && ngoai.iter().all(|m| *m < 0.35) {
+                    kq.push((mep.iter().sum::<f64>() - ngoai.iter().sum::<f64>(), [x0, x1, y0, y1]));
+                }
+            }
+        }
+    }
+    kq.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // còn hai cách đặt gần như nhau thì không đoán bừa
+    (kq.len() == 1 || kq.len() > 1 && kq[0].0 > kq[1].0 + 0.3).then(|| kq[0].1)
+}
+
+/// Lan từ mảng v0 ra hết lưới. Chỉ nhận khi đủ 26 x 19 ô: nhờ vậy biết chắc góc lưới ở đâu, không lệch đi một ô.
 fn tron_luoi(a: &Xam, h: &M3, v0: VungO) -> Option<Luoi> {
-    let (h, v, m) = lan_ra(a, h, v0)?;
+    let (mut h, mut v, mut m) = lan_ra(a, h, v0, 0.35)?;
     let (c, r) = (v[1] - v[0], v[3] - v[2]);
-    if (c.min(r), c.max(r)) != (HANG, COT) {
-        return None;
+    let du = (c.min(r), c.max(r)) == (HANG, COT);
+    if !du {
+        if c.min(r) > HANG || c.max(r) > COT {
+            return None;
+        }
+        (h, v, _) = lan_ra(a, &h, v, 0.2)?;
+        v = dien_not(a, &h, v)?;
+        // phần vừa thêm được ngoại suy: chỉnh lại rồi đo lại
+        for _ in 0..2 {
+            m = do_canh(a, &h, v, 4.0);
+            h = khop_h(&h, &m)?.0;
+        }
+        m = do_canh(a, &h, v, 4.0);
     }
     let (h, rms, _) = khop_h(&h, &m)?;
-    if ti_le(m.iter(), |c| c.tot) < 0.5 || rms > 0.6 {
+    if ti_le(m.iter(), |c| c.tot) < if du { 0.5 } else { 0.4 } || rms > 0.6 {
         return None;
     }
     Some(gan_truc(&h, v))
@@ -614,24 +669,28 @@ pub fn tim(a: &Xam, k: &M3) -> Option<Luoi> {
 
 /// Tấm gỗ vừa bị xê dịch: camera và mặt bàn vẫn thế, nên chỉ cần thử xoay và dời lưới cũ ngay trên mặt bàn. Nhanh hơn tìm từ đầu.
 pub fn tim_lai(a: &Xam, l: &Luoi) -> Option<Luoi> {
-    let c = (l.cot / 2, l.hang / 2);
-    let v0 = [c.0 - 3, c.0 + 3, c.1 - 3, c.1 + 3];
-    let (x, y) = (c.0 as f64, c.1 as f64);
-    let mut goc: Vec<i32> = (-15..=15).map(|k| 3 * k).collect();
-    goc.sort_by_key(|g| g.abs());
-    for g in goc {
-        let (s, k) = (g as f64).to_radians().sin_cos();
+    let (x, y) = (l.cot as f64 / 2.0, l.hang as f64 / 2.0);
+    // giữa lưới có thể đang có vật, nên thử cả bốn góc phần tư
+    let mang: Vec<VungO> = [(2, 2), (1, 1), (3, 1), (1, 3), (3, 3)].iter().map(|&(i, j)| {
+        let c = (l.cot * i / 4, l.hang * j / 4);
+        [c.0 - 3, c.0 + 3, c.1 - 3, c.1 + 3]
+    }).collect();
+    let mut thu: Vec<(i32, f64, f64, VungO)> = vec![];
+    for g in (-15..=15).map(|k| 3 * k) {
         for (dx, dy) in [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)] {
-            let m = nhan(&l.h, &[k, -s, x + dx - k * x + s * y, s, k, y + dy - s * x - k * y, 0.0, 0.0, 1.0]);
-            let d = do_canh(a, &m, v0, 99.0);
-            if ti_le(d.iter(), |c| c.tot) > 0.5 {
-                if let Some(r) = khop_h(&m, &d).and_then(|t| tron_luoi(a, &t.0, v0)) {
-                    return Some(r);
-                }
-            }
+            thu.extend(mang.iter().map(|&v| (g, dx, dy, v)));
         }
     }
-    None
+    // đường kẻ lặp lại từng ô nên nhiều cách đặt cùng khớp như nhau: chấm nhanh tất cả rồi mới lan ra từ cách khớp nhất, xoay ít thử trước
+    let mut kha: Vec<(f64, M3, VungO)> = thu.par_iter().filter_map(|&(g, dx, dy, v)| {
+        let (s, k) = (g as f64).to_radians().sin_cos();
+        let m = nhan(&l.h, &[k, -s, x + dx - k * x + s * y, s, k, y + dy - s * x - k * y, 0.0, 0.0, 1.0]);
+        let d = do_canh(a, &m, v, 99.0);
+        let t = ti_le(d.iter(), |c| c.tot);
+        (t > 0.5).then(|| khop_h(&m, &d).map(|r| (t - 0.004 * g.abs() as f64, r.0, v))).flatten()
+    }).collect();
+    kha.sort_by(|a, b| b.0.total_cmp(&a.0));
+    kha.iter().take(12).find_map(|t| tron_luoi(a, &t.1, t.2))
 }
 
 /// Chỉnh nhẹ H theo ảnh mới. Trả về (H, dời bao nhiêu pixel ở góc lưới) hoặc None nếu không còn thấy lưới ở chỗ cũ.
@@ -644,12 +703,49 @@ pub fn bam(a: &Xam, l: &Luoi) -> Option<(M3, f64)> {
     if giu < 0.25 || rms > 0.6 {
         return None;
     }
+    Some((h, doi_goc(&h, l)))
+}
+
+/// Kết quả xem lưới còn ở chỗ cũ không.
+#[derive(Clone, Copy, Debug)]
+pub enum Con {
+    /// Còn thấy đường kẻ: H chỉnh lại, và lưới dời bao nhiêu pixel
+    Thay(M3, f64),
+    /// Chỗ gỗ trống nhìn rõ lại không có đường kẻ như cũ
+    Mat,
+    /// Thấy quá ít gỗ trống nên chưa kết luận được
+    KhongRo,
+}
+
+/// Xem lưới còn ở chỗ cũ không, chỉ xét những cạnh ô mà `ro` cho là đang nhìn rõ gỗ trống. Nhờ vậy tay hay vật che lưới không bị tưởng là lưới đã dời.
+pub fn con_do(a: &Xam, l: &Luoi, ro: impl Fn(f64, f64) -> bool) -> Con {
+    let mut m = do_canh(a, &l.h, [0, l.cot, 0, l.hang], 4.0);
+    let tong = m.len();
+    m.retain(|c| ro(c.p.0, c.p.1));
+    if m.len() < tong / 10 {
+        return Con::KhongRo;
+    }
+    if ti_le(m.iter(), |c| c.tot) < 0.35 {
+        return Con::Mat;
+    }
+    let e = giua(&mut m.iter().filter(|c| c.tot).map(|c| c.e.abs()).collect::<Vec<_>>());
+    if m.len() < tong / 2 {
+        // thấy một góc thì không suy ra được cả tấm: chỉ dám nói là nó chưa dời
+        return if e < 0.5 { Con::Thay(l.h, 0.0) } else { Con::KhongRo };
+    }
+    match khop_h(&l.h, &m) {
+        Some((h, rms, giu)) if giu >= 0.3 && rms <= 0.6 => Con::Thay(h, doi_goc(&h, l)),
+        _ => Con::Mat,
+    }
+}
+
+/// Bốn góc lưới dời nhiều nhất bao nhiêu pixel theo mỗi chiều.
+fn doi_goc(h: &M3, l: &Luoi) -> f64 {
     let (c, r) = (l.cot as f64, l.hang as f64);
-    let doi = [(0.0, 0.0), (c, 0.0), (0.0, r), (c, r)].iter().map(|&(x, y)| {
-        let (p, q) = (chieu(&h, x, y), chieu(&l.h, x, y));
+    [(0.0, 0.0), (c, 0.0), (0.0, r), (c, r)].iter().map(|&(x, y)| {
+        let (p, q) = (chieu(h, x, y), chieu(&l.h, x, y));
         (p.0 - q.0).abs().max((p.1 - q.1).abs())
-    }).fold(0.0, f64::max);
-    Some((h, doi))
+    }).fold(0.0, f64::max)
 }
 
 #[cfg(test)]
@@ -692,6 +788,18 @@ mod thu {
         assert!(lech(&l, &h) < 0.15, "lệch {} px", lech(&l, &h));
         let (m, doi) = bam(&a, &l).unwrap();
         assert!(doi < 0.05 && lech(&Luoi { h: m, ..l }, &h) < 0.15);
+        // vật cao che mất góc xa và một phần mép xa
+        let mut c = a.clone();
+        let hi = nghich_dao(&h);
+        for k in 0..c.w * c.h {
+            let (x, y) = chieu(&hi, (k % c.w) as f64, (k / c.w) as f64);
+            if (9.0..17.0).contains(&x) && y > 17.5 || (2.0..6.0).contains(&x) && (4.0..12.0).contains(&y) {
+                c.d[k] = 90.0;
+            }
+        }
+        let l3 = tim(&c, &k).expect("bị che một phần vẫn phải thấy lưới");
+        // góc xa bị che hẳn nên phải suy ra từ phần còn lại
+        assert!((l3.cot, l3.hang) == (19, 26) && lech(&l3, &h) < 0.8, "lệch {} px", lech(&l3, &h));
         // xoay và đẩy tấm gỗ
         let (s, c) = 7f64.to_radians().sin_cos();
         let h2 = nhan(&h, &[c, -s, 1.7, s, c, -1.2, 0.0, 0.0, 1.0]);

@@ -209,34 +209,50 @@ impl Canh {
     /// Mảng này là vật, là tay (hay thứ gì thò từ ngoài vào), hay chỉ là thứ nằm lấn ở rìa như cái kẹp của tấm gỗ?
     pub fn xep(&self, m: &Manh) -> Loai {
         let (c, r) = (self.luoi.cot as f64 + LE, self.luoi.hang as f64 + LE);
-        // vào sâu nhất bao nhiêu ô, và có chạm ba mép gần, trái, phải không
-        let (mut sau, mut gan, mut xa) = (0.0f64, 0, 0);
+        // vào sâu nhất bao nhiêu ô; những điểm chạm mép gần, trái, phải; số điểm chỉ chạm mép xa
+        let (mut sau, mut gan, mut xa) = (0.0f64, vec![], 0);
         for p in &m.vien[0] {
             let (x, y) = chieu(&self.hi, p.0, p.1);
             let q = (x + LE).min(c - x).min(y + LE);
             sau = sau.max(q.min(r - y));
             if q < 0.45 {
-                gan += 1;
+                gan.push(*p);
             } else if r - y < 0.45 {
                 xa += 1;
             }
         }
-        // chỉ chạm mép xa thì là vật cao đứng gần đó, trừ khi có màu da
         if sau < 0.9 {
             Loai::Ria
-        } else if !m.cham_mep || xa > gan && gan <= 4.max(m.vien[0].len() / 25) && !(m.da > 0.4 && sau > 1.5) {
+        } else if !m.cham_mep {
             Loai::Vat
+        } else if xa > gan.len() && gan.len() <= 4.max(m.vien[0].len() / 25) || chan_ben_trong(&m.vien[0], &gan) {
+            // chỉ chạm mép xa, hoặc chỉ phần thân trên vắt qua mép bên: vật cao đứng gần đó. Nhưng đỏ như da thì còn phải xem lại
+            if m.da > 0.4 && sau > 1.5 { Loai::Nghi } else { Loai::Vat }
         } else {
             Loai::Ngoai
         }
     }
 }
 
+/// Vật cao đứng gần mép thì trên ảnh thân nó vắt qua mép gỗ, nhưng chân ở hẳn bên trong và chỗ vắt qua nằm ngay phía trên chân.
+/// Tay thò vào thì khác: chỗ chạm mép nằm lệch hẳn sang một bên so với đầu ngón.
+fn chan_ben_trong(vien: &[(f64, f64)], cham: &[(f64, f64)]) -> bool {
+    let (tren, duoi) = vien.iter().fold((f64::MAX, f64::MIN), |t, p| (t.0.min(p.1), t.1.max(p.1)));
+    let cao = duoi - tren;
+    let (a, b) = vien.iter().filter(|p| p.1 > duoi - 0.2 * cao).fold((f64::MAX, f64::MIN), |t, p| (t.0.min(p.0), t.1.max(p.0)));
+    let le = 0.1 * (b - a);
+    cham.iter().all(|p| p.1 < duoi - 0.4 * cao && p.0 > a - le && p.0 < b + le)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Loai {
     Vat,
+    /// Tay, hay thứ gì thò từ ngoài vào
     Ngoai,
+    /// Thứ nằm lấn ở rìa
     Ria,
+    /// Dáng như vật đứng gần mép nhưng màu như da: chỉ nhận là vật khi khớp hẳn một khối đơn
+    Nghi,
 }
 
 /// Cạnh khối vuông dùng để xét chuyển động (pixel).

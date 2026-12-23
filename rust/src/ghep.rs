@@ -1,7 +1,7 @@
 //! Vật không phải một khối đơn (tai nghe, cốc có quai, chữ L), hoặc nhiều vật che nhau dính thành một mảng: ghép hai, ba khối cơ bản.
 //!
 //! Bắt đầu từ vài cách chia khác nhau, rồi lần lượt chỉnh từng khối trong khi các khối kia đứng yên, sao cho bóng của cả nhóm trùng mặt nạ.
-use crate::khop::{khop, khop_c, CaiDat, Cham, Dang, GocNhin, Khoi, San};
+use crate::khop::{khop_c, CaiDat, Cham, Dang, GocNhin, Khoi, San};
 use crate::mat_na::MatNa;
 
 #[derive(Clone, Debug)]
@@ -27,7 +27,7 @@ fn san(goc: &[GocNhin], ks: &[Khoi], bo: usize) -> Vec<San> {
 fn cham(goc: &[GocNhin], cd: CaiDat, ks: &[Khoi]) -> (f64, f64, f64) {
     let s = san(goc, ks, 0);
     let k = ks[0];
-    let c = Cham { goc, cd, san: &s, sot: 1.0 };
+    let c = Cham { goc, cd, san: &s, sot: 1.0, tho: false };
     let t = c.xong(k.dang, &k.p[..k.dang.so_ts()]);
     let phat: f64 = ks[1..].iter().map(|k| k.dang.phat() + if matches!(k.dang, Dang::BauDuc | Dang::Vom) { cd.tron * (k.p[3] / k.p[4]).ln().powi(2) } else { 0.0 }).sum();
     (t.lech + phat + PHAT_THEM * (ks.len() - 1) as f64, t.he, t.lech_bong)
@@ -38,7 +38,7 @@ fn chinh(goc: &[GocNhin], cd: CaiDat, ks: &mut [Khoi], luot: usize, vong: usize)
     for l in 0..luot {
         for i in 0..ks.len() {
             let s = san(goc, ks, i);
-            let c = Cham { goc, cd, san: &s, sot: 1.0 };
+            let c = Cham { goc, cd, san: &s, sot: 1.0, tho: false };
             let k = ks[i];
             let (x, _) = c.chinh(k.dang, &k.p[..k.dang.so_ts()], if l % 2 == 0 { 0.6 } else { -0.35 }, vong);
             ks[i].p = Cham::hop_le(k.dang, &x);
@@ -93,6 +93,11 @@ fn chia_doi(dt: &[(usize, [f64; 3])]) -> Option<Vec<bool>> {
     Some(nh)
 }
 
+/// Khớp sơ một phần của vật: sau đó cả nhóm còn được chỉnh chung.
+fn khop_so(g: &GocNhin, cd: CaiDat) -> Vec<Khoi> {
+    khop_c(&Cham::moi(std::slice::from_ref(g), cd), &DANG_PHAN, false)
+}
+
 /// Khớp hai khối vào hai nhóm pixel: mỗi khối coi phần của khối kia là chưa rõ.
 fn tu_nhom(goc: &[GocNhin], cd: CaiDat, dt: &[(usize, [f64; 3])]) -> Option<Vec<Khoi>> {
     let nh = chia_doi(dt)?;
@@ -102,7 +107,7 @@ fn tu_nhom(goc: &[GocNhin], cd: CaiDat, dt: &[(usize, [f64; 3])]) -> Option<Vec<
     let mut ks = vec![];
     for j in 0..2u8 {
         let g = loc(g, |k| so[k] == j)?;
-        ks.push(*khop(std::slice::from_ref(&g), cd, &DANG_PHAN).first()?);
+        ks.push(*khop_so(&g, cd).first()?);
     }
     Some(ks)
 }
@@ -112,7 +117,7 @@ fn boc_dan(goc: &[GocNhin], cd: CaiDat, truoc: Option<Khoi>) -> Option<Vec<Khoi>
     let g = &goc[0];
     let a = match truoc {
         Some(k) => k,
-        None => *khop_c(&Cham { goc: std::slice::from_ref(g), cd, san: &[], sot: 0.3 }, &DANG_PHAN).first()?,
+        None => *khop_c(&Cham { goc: std::slice::from_ref(g), cd, san: &[], sot: 0.3, tho: false }, &DANG_PHAN, false).first()?,
     };
     // phần chưa được khối thứ nhất che, bỏ dải mỏng sát mép
     let (w, h) = (g.m.w, g.m.h);
@@ -126,7 +131,7 @@ fn boc_dan(goc: &[GocNhin], cd: CaiDat, truoc: Option<Khoi>) -> Option<Vec<Khoi>
         return None;
     }
     let g2 = loc(g, |k| nh[k] == s as u32 + 1)?;
-    let b = *khop(std::slice::from_ref(&g2), cd, &DANG_PHAN).first()?;
+    let b = *khop_so(&g2, cd).first()?;
     Some(vec![a, b])
 }
 
@@ -170,7 +175,7 @@ pub fn khop_ghep(goc: &[GocNhin], cd: CaiDat, don: &Khoi, toi_da: usize) -> Opti
             // đổi dáng từng khối xem có hơn không
             for i in 0..ks.len() {
                 let s = san(goc, &ks, i);
-                let c = Cham { goc, cd, san: &s, sot: 1.0 };
+                let c = Cham { goc, cd, san: &s, sot: 1.0, tho: false };
                 let k = ks[i];
                 if let Some(t) = doi_dang(&c, &k) {
                     ks[i] = t;
@@ -199,7 +204,7 @@ pub fn khop_ghep(goc: &[GocNhin], cd: CaiDat, don: &Khoi, toi_da: usize) -> Opti
             break;
         }
         let Some(g2) = loc(g, |k| nh[k] == s as u32 + 1) else { break };
-        let Some(k) = khop(std::slice::from_ref(&g2), cd, &DANG_PHAN).first().copied() else { break };
+        let Some(k) = khop_so(&g2, cd).first().copied() else { break };
         let mut moi = ks.clone();
         moi.push(k);
         chinh(goc, cd, &mut moi, 3, 140);
@@ -283,7 +288,7 @@ pub fn cach(a: &Khoi, b: &Khoi) -> f64 {
 #[cfg(test)]
 mod thu {
     use super::*;
-    use crate::khop::{camera_thu, CAC_DANG};
+    use crate::khop::{camera_thu, khop, CAC_DANG};
 
     fn canh(ks: &[Khoi]) -> GocNhin {
         let tt = camera_thu();

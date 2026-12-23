@@ -11,11 +11,12 @@ use std::slice::{from_raw_parts as doc, from_raw_parts_mut as ghi};
 /// # Safety
 /// Con trỏ phải trỏ tới đủ dữ liệu: h, k 9 số; nen và anh w*h*3; do_cao và id w*h; khoi n phần tử.
 #[no_mangle]
-pub unsafe extern "C" fn gl_ve(h: *const f64, k: *const f64, nen: *const u8, rong: i32, cao: i32, khoi: *const Khoi, n: i32, den: *const Den, mau_phu: i32, anh: *mut u8, do_cao: *mut f32, id: *mut u8) {
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn gl_ve(h: *const f64, k: *const f64, nen: *const u8, rong: i32, cao: i32, khoi: *const Khoi, n: i32, den: *const Den, mau_phu: i32, thua: i32, anh: *mut u8, do_cao: *mut f32, id: *mut u8) {
     let (w, hh) = (rong as usize, cao as usize);
     let canh = Canh::moi(doc(khoi, n as usize));
     let ra = Anh { mau: ghi(anh, w * hh * 3), cao: ghi(do_cao, w * hh), id: ghi(id, w * hh) };
-    gia_lap::ve(&*(h as *const [f64; 9]), &*(k as *const [f64; 9]), doc(nen, w * hh * 3), w, &canh, &*den, mau_phu as usize, ra);
+    gia_lap::ve(&*(h as *const [f64; 9]), &*(k as *const [f64; 9]), doc(nen, w * hh * 3), w, &canh, &*den, mau_phu as usize, thua as usize, ra);
 }
 
 /// # Safety
@@ -30,8 +31,8 @@ unsafe fn cai_dat(c: *const f64) -> CaiDat {
     if c.is_null() {
         return CaiDat::default();
     }
-    let c = doc(c, 5);
-    CaiDat { sai_mep: c[0], tin_cao: c[1], sai_cao: c[2], tin_he: c[3], tron: c[4] }
+    let c = doc(c, 8);
+    CaiDat { sai_mep: c[0], tin_cao: c[1], sai_cao: c[2], tin_he: c[3], tron: c[4], tin_nep: c[5], nep_giua: c[6], que: c[7] }
 }
 
 /// Tạo một góc nhìn của vật `so`. nhan: ảnh số của vật (w*h). cao: độ cao mạng đo cho từng pixel (w*h) hoặc null.
@@ -220,8 +221,8 @@ pub unsafe extern "C" fn ta_tim_sau(y: *const u8, uv: *const u8, yc: *const u8, 
 /// # Safety
 /// Con trỏ phải trỏ tới đủ dữ liệu: ra 32*toi_da số.
 #[no_mangle]
-pub unsafe extern "C" fn pt_dung(y: *const u8, uv: *const u8, w: i32, h: i32, hh: *const f64, k: *const f64, nhan: *mut u8, cao: *const f32, ra: *mut f64, toi_da: i32) -> i32 {
-    let (w, h) = (w as usize, h as usize);
+pub unsafe extern "C" fn pt_dung(y: *const u8, uv: *const u8, w: i32, h: i32, hh: *const f64, k: *const f64, nhan: *mut u8, cao: *const f32, cd: *const f64, ra: *mut f64, toi_da: i32) -> i32 {
+    let (w, h, cd) = (w as usize, h as usize, cai_dat(cd));
     let tt = TuThe::tu_h(&*(hh as *const [f64; 9]), &*(k as *const [f64; 9]));
     let (y, uv, cao, nhan) = (doc(y, w * h), doc(uv, w * h / 2), doc(cao, w * h), ghi(nhan, w * h));
     let mau = |i: i32, j: i32| {
@@ -234,7 +235,7 @@ pub unsafe extern "C" fn pt_dung(y: *const u8, uv: *const u8, w: i32, h: i32, hh
     for so in 1..=n {
         let Some(m) = MatNa::tu_nhan(nhan, w, h, so, 4) else { continue };
         let z: Vec<f32> = (0..m.w * m.h).map(|k| if m.m[k] > 0 { cao[(m.y0 as usize + k / m.w) * w + (m.x0 + (k % m.w) as i32) as usize] } else { 0.0 }).collect();
-        kq.extend(tach_dung(GocNhin::moi(tt, m, Some(&z)), CaiDat::default(), &mau));
+        kq.extend(tach_dung(GocNhin::moi(tt, m, Some(&z)), cd, &mau));
     }
     nhan.fill(0);
     kq.truncate(toi_da as usize);

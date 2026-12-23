@@ -5,6 +5,9 @@
 //! hình dạng của bản đồ độ cao và cho hệ số đó xê dịch, chứ không tin thẳng từng con số.
 use crate::hinh_hoc::{cham, TuThe, V3};
 use crate::mat_na::{bao_loi, giao_loi, MatNa};
+use crate::nep::Nep;
+use crate::tia::{Loat, TOI_DA};
+use std::sync::Arc;
 
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -92,7 +95,7 @@ fn vong() -> &'static [(f64, f64); VONG] {
 
 impl Khoi {
     /// Nửa trục (dài, rộng, đứng), góc xoay và độ cao tâm của các khối cong.
-    fn truc(&self) -> (f64, f64, f64, f64, f64) {
+    pub(crate) fn truc(&self) -> (f64, f64, f64, f64, f64) {
         let p = &self.p;
         match self.dang {
             Dang::Cau => (p[2], p[2], p[2], 0.0, p[2]),
@@ -375,8 +378,12 @@ pub struct GocNhin {
     pub o: V3,
     /// Vài trăm tia rải đều trong mặt nạ (tránh mép): hướng, độ cao mạng đo được
     pub tia: Vec<(V3, f64)>,
+    /// Các tia đó, xếp để tính cả loạt
+    pub loat: Loat,
     /// Độ cao mạng đo cho từng pixel của khung mặt nạ
     pub cao: Option<Vec<f32>>,
+    /// Nếp gấp nhìn thấy trên vật, nếu có ảnh
+    pub nep: Option<Arc<Nep>>,
 }
 
 impl GocNhin {
@@ -406,7 +413,16 @@ impl GocNhin {
                 tia.clear();
             }
         }
-        GocNhin { o: tt.tam(), tt, m, tia, cao: cao.map(|z| z.to_vec()) }
+        // cứ ba tia lấy một tia đứng trước: lấy n / 3 tia đầu vẫn rải đều khắp vật
+        let n = tia.len().min(TOI_DA) / 4 * 4;
+        let tia: Vec<(V3, f64)> = (0..3).flat_map(|i| tia[..n].iter().skip(i).step_by(3).copied()).collect();
+        GocNhin { o: tt.tam(), tt, m, loat: Loat::moi(&tia), tia, cao: cao.map(|z| z.to_vec()), nep: None }
+    }
+
+    /// Kèm ảnh để tìm nếp gấp trên vật. mau(i, j): Y, U, V của pixel.
+    pub fn voi_mau(mut self, mau: &dyn Fn(i32, i32) -> [f32; 3]) -> GocNhin {
+        self.nep = Some(Arc::new(Nep::moi(&self.m, mau)));
+        self
     }
 
     pub fn phan_vi(&self, q: f64) -> Option<f64> {
@@ -430,6 +446,11 @@ pub struct CaiDat {
     pub tin_he: f64,
     /// Ưu tiên khối cong tròn đều: phần khuất phía sau không thấy được nên bề sâu của nó rất nhập nhằng
     pub tron: f64,
+    /// Cạnh của khối trùng với nếp gấp trên ảnh thì được cộng điểm, không thấy nếp thì bị trừ; ranh giới giữa hai bên (0..1)
+    pub tin_nep: f64,
+    pub nep_giua: f64,
+    /// Phạt hộp hình que (xem `Cham::tinh`)
+    pub que: f64,
 }
 
 impl CaiDat {
@@ -449,35 +470,36 @@ impl CaiDat {
 
 impl Default for CaiDat {
     fn default() -> Self {
-        CaiDat { sai_mep: 0.35, tin_cao: 1.7, sai_cao: 0.08, tin_he: 0.25, tron: 0.8 }
+        CaiDat { sai_mep: 0.35, tin_cao: 1.7, sai_cao: 0.08, tin_he: 0.25, tron: 0.8, tin_nep: 1.0, nep_giua: 0.7, que: 1.5 }
     }
 }
 
 /// Tâm của vật được ra ngoài lưới tối đa chừng này ô (phần gỗ không có lưới).
 const LE_GO: f64 = 3.0;
 
-/// Các khối đã đứng sẵn, nhìn từ một góc: bóng của chúng, và độ cao chỗ gặp đầu tiên của từng tia (NaN là trượt).
-#[derive(Clone, Debug, Default)]
+/// Các khối đã đứng sẵn, nhìn từ một góc: mặt nạ còn lại sau khi trừ bóng của chúng, phần chúng đã trùng, và độ cao chỗ gặp đầu tiên của từng
+/// tia (NaN là trượt).
+#[derive(Clone, Debug)]
 pub struct San {
-    pub dg: Vec<Vec<(f64, f64)>>,
+    pub m: MatNa,
+    pub chung: f64,
+    pub ro: f64,
     pub z: Vec<f64>,
     pub cao: f64,
 }
 
 impl San {
     pub fn moi(g: &GocNhin, ks: &[Khoi]) -> San {
-        let mut s = San { z: vec![f64::NAN; g.tia.len()], ..Default::default() };
+        let dg: Vec<_> = ks.iter().map(|k| k.bong(g)).collect();
+        let (m, chung, ro) = g.m.tru(&dg);
+        let mut z = vec![f64::NAN; g.tia.len()];
+        let mut t = z.clone();
         for k in ks {
-            s.dg.push(k.bong(g));
-            s.cao = s.cao.max(k.cao());
-            for (z, (d, _)) in s.z.iter_mut().zip(&g.tia) {
-                if let Some(v) = k.gap(&g.o, d) {
-                    // tia đi xuống nên gặp trước là gặp ở chỗ cao hơn
-                    *z = z.max(v);
-                }
-            }
+            g.loat.gap(k, &g.o, &mut t);
+            // tia đi xuống nên gặp trước là gặp ở chỗ cao hơn
+            z.iter_mut().zip(&t).for_each(|(z, t)| *z = z.max(*t));
         }
-        s
+        San { m, chung, ro, z, cao: ks.iter().map(|k| k.cao()).fold(0.0, f64::max) }
     }
 }
 
@@ -517,6 +539,8 @@ pub struct Cham<'a> {
     pub san: &'a [San],
     /// Phần mặt nạ không được che nặng bằng mấy phần so với phần bóng thò ra ngoài. 1 là IoU; nhỏ hơn 1 thì chịu bỏ sót để không phủ lố
     pub sot: f64,
+    /// Chấm thô để dò nhanh: chỉ dùng một phần ba số tia
+    pub tho: bool,
 }
 
 /// (mức không khớp, hệ số độ cao, lệch bóng, lệch độ cao)
@@ -524,7 +548,7 @@ type Diem = (f64, f64, f64, f64);
 
 impl<'a> Cham<'a> {
     pub fn moi(goc: &'a [GocNhin], cd: CaiDat) -> Cham<'a> {
-        Cham { goc, cd, san: &[], sot: 1.0 }
+        Cham { goc, cd, san: &[], sot: 1.0, tho: false }
     }
 
     pub fn hop_le(dang: Dang, x: &[f64]) -> [f64; 6] {
@@ -551,7 +575,8 @@ impl<'a> Cham<'a> {
             }
             let dg = k.bong(g);
             let (chung, ro) = if let Some(s) = san {
-                g.m.trung_hop(&dg, &s.dg)
+                let (c, r) = s.m.trung(&dg);
+                (c + s.chung, r + s.ro)
             } else if dang == Dang::Vong {
                 let ((a, b), (c, d)) = (g.m.trung(&dg), g.m.trung(&k.bong_lo(&g.tt)));
                 // không thấy lỗ thì nó là trụ đặc, không phải vòng: phạt tăng dần để còn dò ngược lại được
@@ -567,34 +592,22 @@ impl<'a> Cham<'a> {
             let l = (ro - chung + self.sot * (g.m.dien_tich - chung)) / (ro + g.m.dien_tich - chung).max(1e-9);
             e += self.cd.lech_bong(l, g.m.sai(self.cd.sai_mep));
             bong += l;
+            if let (Some(n), None, true) = (&g.nep, san, self.cd.tin_nep > 0.0) {
+                let (c, dai) = n.cham(&k, g);
+                e += self.cd.tin_nep * (c - self.cd.nep_giua) * (dai / 30.0).min(1.0);
+            }
             if g.tia.is_empty() {
                 continue;
             }
-            // hệ số chung của mạng: tỉ số giữa tổng độ cao của khối và tổng độ cao đo được
-            let (mut a, mut b, mut truot) = (0.0, 0.0, 0usize);
-            let mut z: [f64; 512] = [0.0; 512];
-            let n = g.tia.len().min(512);
-            for (j, (d, do_)) in g.tia[..n].iter().enumerate() {
-                let v = k.gap(&g.o, d).unwrap_or(f64::NAN).max(san.map_or(f64::NAN, |s| s.z[j]));
-                z[j] = v;
-                if v.is_nan() {
-                    truot += 1;
-                } else {
-                    a += v;
-                    b += do_;
-                }
+            let mut z = [0.0; TOI_DA];
+            let n = if self.tho && g.tia.len() > 60 { g.tia.len() / 12 * 4 } else { g.tia.len() };
+            let z = &mut z[..n];
+            g.loat.gap(&k, &g.o, z);
+            if let Some(s) = san {
+                z.iter_mut().zip(&s.z).for_each(|(z, t)| *z = z.max(*t));
             }
-            let he = if b > 1e-6 { (a / b).clamp(0.4, 2.5) } else { 1.0 };
             let h = san.map_or(k.cao(), |s| s.cao.max(k.cao()));
-            // sai số tính theo độ cao mạng đo được, rồi mới nhân hệ số chung: nếu không thì cứ ép khối dẹt xuống là sai số nhỏ đi
-            let s = 0.06 * he + self.cd.sai_cao * h;
-            let mut r = 0.0;
-            for (z, (_, do_)) in z[..n].iter().zip(&g.tia) {
-                if !z.is_nan() {
-                    r += ((z - he * do_).abs() / s).min(3.0);
-                }
-            }
-            r = (r + 3.0 * self.sot * truot as f64) / n as f64;
+            let (r, he) = g.loat.lech(z, h, self.cd.sai_cao, self.sot);
             cao += r;
             e += self.cd.tin_cao * r + self.cd.tin_he * self.cd.lech_he(he, h);
             he_ra = he;
@@ -609,6 +622,11 @@ impl<'a> Cham<'a> {
         if dang == Dang::Nam {
             // đĩa mỏng dựng trên cạnh cho cùng một bóng với quả cầu, nhưng ngoài đời nó không tự đứng được
             e += 5.0 * (0.8 - 0.5 * k.p[3] / k.p[4]).max(0.0);
+        }
+        if dang == Dang::Hop {
+            // thanh dài mà tiết diện gần vuông: ngoài đời phần lớn là bút, pin, que, tức là trụ nằm
+            let (l, w) = (k.p[3].max(k.p[4]), k.p[3].min(k.p[4]));
+            e += self.cd.que * ((l / w.max(k.p[5]) - 4.0) / 4.0).clamp(0.0, 1.0) * (1.2 - (w / k.p[5]).ln().abs()).clamp(0.0, 1.0);
         }
         (e, he_ra, bong / self.goc.len() as f64, cao / self.goc.len() as f64)
     }
@@ -652,6 +670,7 @@ pub fn do_rong_long(goc: &[GocNhin], k: &Khoi) -> f64 {
     }
     if mau < 1e-6 { 0.0 } else { tu / mau }
 }
+
 
 /// Tìm cực tiểu không cần đạo hàm (Nelder-Mead).
 pub fn nelder_mead(mut f: impl FnMut(&[f64]) -> f64, x0: &[f64], buoc: &[f64], vong: usize, du: f64) -> (Vec<f64>, f64) {
@@ -769,11 +788,11 @@ pub fn chan_tho(g: &GocNhin, h: f64) -> Option<[f64; 6]> {
 
 /// Khớp mọi dáng khối, trả về theo thứ tự lệch ít nhất trước.
 pub fn khop(goc: &[GocNhin], cd: CaiDat, dangs: &[Dang]) -> Vec<Khoi> {
-    khop_c(&Cham::moi(goc, cd), dangs)
+    khop_c(&Cham::moi(goc, cd), dangs, true)
 }
 
-/// Như `khop`, với cách chấm tuỳ chọn.
-pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
+/// Như `khop`, với cách chấm tuỳ chọn. ky = false: chỉ cần kết quả sơ bộ để làm điểm xuất phát cho bước sau.
+pub fn khop_c(c: &Cham, dangs: &[Dang], ky: bool) -> Vec<Khoi> {
     let goc = c.goc;
     let g = &goc[0];
     let hs: Vec<f64> = match g.phan_vi(0.92) {
@@ -881,15 +900,22 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
         }
     }
     use rayon::prelude::*;
-    // chặng 1: chỉnh sơ mọi khả năng; chặng 2: chỉnh kỹ những khả năng còn hy vọng
+    // chặng 1: chỉnh sơ mọi khả năng bằng cách chấm thô; chặng 2: chỉnh kỹ những khả năng còn hy vọng
+    let tho = Cham { tho: true, ..*c };
     let mut so: Vec<(Dang, Vec<f64>, f64)> = viec
         .par_iter()
         .map(|(dang, x0)| {
-            let (x, v) = c.chinh(*dang, x0, 1.0, 90);
+            let (x, v) = tho.chinh(*dang, x0, 1.0, 60);
             (*dang, x, v + dang.phat())
         })
         .collect();
     so.sort_by(|a, b| a.2.total_cmp(&b.2));
+    if !ky {
+        so.truncate(4);
+        let mut kq: Vec<Khoi> = so.par_iter().map(|(dang, x, _)| c.xong(*dang, &tho.chinh(*dang, x, 0.6, 90).0)).collect();
+        kq.sort_by(|a, b| a.lech.total_cmp(&b.lech));
+        return kq;
+    }
     let tran = so.first().map_or(0.0, |t| t.2) + 12.0;
     // dáng nào còn hy vọng cũng giữ ít nhất một bản: kẻo vài bản gần giống nhau của cùng một dáng chiếm hết chỗ
     let (mut dem, mut co) = (0, vec![]);
@@ -902,15 +928,15 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
     let mut kq: Vec<Khoi> = so
         .par_iter()
         .map(|(dang, x, _)| {
-            let (x, _) = c.chinh(*dang, x, 0.6, 180);
+            let (x, _) = tho.chinh(*dang, x, 0.6, 120);
             let (x, _) = c.chinh(*dang, &x, -0.25, 200);
             c.xong(*dang, &x)
         })
         .collect();
     kq.sort_by(|a, b| a.lech.total_cmp(&b.lech));
-    // chỉnh thêm hai khối đứng đầu: cách tìm này đôi khi dừng sớm
+    // chỉnh thêm mấy khối đứng đầu: cách tìm này đôi khi dừng sớm
     kq.truncate(6);
-    let dau = kq.len().min(2);
+    let dau = kq.len().min(3);
     kq[..dau].par_iter_mut().for_each(|k| {
         for he in [0.5, -0.4] {
             let (x, _) = c.chinh(k.dang, &k.p[..k.dang.so_ts()], he, 160);
@@ -940,8 +966,9 @@ pub fn khop_lai(c: &Cham, ks: &[Khoi]) -> Option<Khoi> {
     use rayon::prelude::*;
     ks.par_iter().filter(|k| k.dang != Dang::Coc).map(|k| {
         let mut k = *k;
-        for he in [1.5, -1.0, 0.7, -0.35] {
-            let (x, _) = c.chinh(k.dang, &k.p[..k.dang.so_ts()], he, 300);
+        let tho = Cham { tho: true, ..*c };
+        for (he, vong) in [(1.5, 220), (-1.0, 220), (0.7, 220), (-0.35, 250)] {
+            let (x, _) = if he > -0.5 && he < 0.0 { c } else { &tho }.chinh(k.dang, &k.p[..k.dang.so_ts()], he, vong);
             let t = c.xong(k.dang, &x);
             if t.lech < k.lech {
                 k = t;
@@ -1005,6 +1032,41 @@ mod thu {
             .map(|i| k.gap(&o, &tt.tia((m.x0 + (i % m.w) as i32) as f64, (m.y0 + (i / m.w) as i32) as f64)).unwrap_or(0.0) as f32 * sai as f32)
             .collect();
         GocNhin::moi(tt, m, Some(&cao))
+    }
+
+    /// Đo thời gian một lần chấm: cargo test --release do_toc_do_cham -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn do_toc_do_cham() {
+        use std::hint::black_box;
+        let tt = camera_thu();
+        for (dang, p) in [
+            (Dang::Hop, [6.0, 9.0, 0.5, 4.0, 2.5, 3.0]),
+            (Dang::Tru, [12.0, 15.0, 1.8, 4.0, 0.0, 0.0]),
+            (Dang::Cau, [9.0, 20.0, 1.4, 0.0, 0.0, 0.0]),
+            (Dang::Nam, [5.0, 14.0, 0.7, 5.0, 0.7, 0.0]),
+            (Dang::Non, [13.0, 8.0, 2.0, 0.6, 3.5, 0.0]),
+            (Dang::BauDuc, [10.0, 11.0, 0.4, 4.0, 2.8, 1.8]),
+            (Dang::Vom, [9.0, 12.0, 0.5, 7.0, 5.0, 2.6]),
+            (Dang::Vong, [11.0, 9.0, 4.0, 1.5, 2.6, 0.0]),
+            (Dang::Nem, [10.0, 12.0, 2.0, 5.0, 3.0, 2.5]),
+        ] {
+            let k = Khoi { dang, p, lech: 0.0, he: 1.0, lech_bong: 0.0, lech_cao: 0.0 };
+            let g = [goc(&k, tt, 1.1).voi_mau(&|i, j| [(i * 3 + j) as f32 % 200.0, 0.0, 0.0])];
+            let c = Cham::moi(&g, CaiDat::default());
+            let us = |f: &mut dyn FnMut()| {
+                let t = std::time::Instant::now();
+                (0..2000).for_each(|_| f());
+                t.elapsed().as_secs_f64() / 2000.0 * 1e6
+            };
+            let dg = k.bong(&g[0]);
+            let ca = us(&mut || { black_box(c.tinh(dang, black_box(&p))); });
+            let bong = us(&mut || { black_box(k.bong(black_box(&g[0]))); });
+            let trung = us(&mut || { black_box(g[0].m.trung(black_box(&dg))); });
+            let tia = us(&mut || { g[0].tia.iter().for_each(|(d, _)| { black_box(k.gap(&g[0].o, d)); }) });
+            let nep = us(&mut || { black_box(g[0].nep.as_ref().unwrap().cham(&k, &g[0])); });
+            println!("{dang:?}: cả lần {ca:.1} us | bóng {bong:.1}, trùng {trung:.1}, {} tia {tia:.1}, nếp {nep:.1}", g[0].tia.len());
+        }
     }
 
     #[test]

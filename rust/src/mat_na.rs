@@ -11,8 +11,8 @@ pub struct MatNa {
     pub m: Vec<u8>,
     /// 1: biết chắc có thuộc vật hay không; 0: bị vật khác hay tay che, hoặc ngoài ảnh
     pub ro: Vec<u8>,
-    don_m: Vec<f32>,
-    don_ro: Vec<f32>,
+    /// Tổng dồn theo hàng của m và ro, mỗi hàng w + 1 số
+    don: Vec<[f32; 2]>,
     pub dien_tich: f64,
     /// Số pixel nằm trên đường viền
     pub chu_vi: f64,
@@ -25,25 +25,21 @@ impl MatNa {
     }
 
     pub fn moi(x0: i32, y0: i32, w: usize, h: usize, m: Vec<u8>, ro: Vec<u8>) -> MatNa {
-        let don = |a: &[u8]| {
-            let mut d = vec![0f32; (w + 1) * h];
-            for j in 0..h {
-                let mut s = 0.0;
-                for i in 0..w {
-                    s += a[j * w + i] as f32;
-                    d[j * (w + 1) + i + 1] = s;
-                }
+        let mut don = vec![[0f32; 2]; (w + 1) * h];
+        for j in 0..h {
+            let mut s = [0.0; 2];
+            for i in 0..w {
+                s = [s[0] + m[j * w + i] as f32, s[1] + ro[j * w + i] as f32];
+                don[j * (w + 1) + i + 1] = s;
             }
-            d
-        };
-        let (don_m, don_ro) = (don(&m), don(&ro));
+        }
         let dien_tich = m.iter().map(|&v| v as f64).sum();
         let co = |i: isize, j: isize| i >= 0 && j >= 0 && i < w as isize && j < h as isize && m[j as usize * w + i as usize] > 0;
         let chu_vi = (0..w * h).filter(|&k| m[k] > 0).filter(|&k| {
             let (i, j) = ((k % w) as isize, (k / w) as isize);
             !(co(i - 1, j) && co(i + 1, j) && co(i, j - 1) && co(i, j + 1))
         }).count() as f64;
-        MatNa { x0, y0, w, h, m, ro, don_m, don_ro, dien_tich, chu_vi }
+        MatNa { x0, y0, w, h, m, ro, don, dien_tich, chu_vi }
     }
 
     /// Cắt từ ảnh nhãn: vật số `so`, chừa `le` pixel xung quanh. Pixel của vật khác tính là chưa rõ.
@@ -98,61 +94,86 @@ impl MatNa {
         i >= 0 && j >= 0 && (i as usize) < self.w && (j as usize) < self.h && self.m[j as usize * self.w + i as usize] > 0
     }
 
+    /// Trên hàng j, từ a tới b (tính từ mép trái khung): (số pixel thuộc vật, số pixel biết rõ).
     #[inline]
-    fn tich(&self, d: &[f32], j: usize, a: f64, b: f64) -> f64 {
-        let dong = &d[j * (self.w + 1)..][..self.w + 1];
+    fn tich(&self, j: usize, a: f64, b: f64) -> (f64, f64) {
+        let d = &self.don[j * (self.w + 1)..][..self.w + 1];
         let f = |x: f64| {
             let t = x.clamp(0.0, self.w as f64);
             let i = (t as usize).min(self.w - 1);
             let p = (t - i as f64) as f32;
-            (dong[i] * (1.0 - p) + dong[i + 1] * p) as f64
+            let (u, v) = (d[i], d[i + 1]);
+            [u[0] + (v[0] - u[0]) * p, u[1] + (v[1] - u[1]) * p]
         };
-        f(b) - f(a)
+        let (p, q) = (f(a), f(b));
+        ((q[0] - p[0]) as f64, (q[1] - p[1]) as f64)
     }
 
     /// (phần đa giác lồi nằm trong vật, phần đa giác nằm ở chỗ biết rõ). Phần đa giác thò ra ngoài khung cũng tính là biết rõ.
+    /// Cắt thành lát ngang, vật nhỏ thì cắt mỏng hơn pixel. Hai lát ngoài cùng cắt đúng ở đỉnh đa giác, nhờ vậy kết quả đổi trơn khi đa giác nhích
+    /// từng chút.
     pub fn trung(&self, dg: &[(f64, f64)]) -> (f64, f64) {
         let n = dg.len();
         if n < 3 {
             return (0.0, 0.0);
         }
-        let (mut tren, mut duoi) = (f64::MAX, f64::MIN);
-        for p in dg {
-            tren = tren.min(p.1);
+        let (mut dinh, mut duoi) = (0, f64::MIN);
+        for (i, p) in dg.iter().enumerate() {
+            if p.1 < dg[dinh].1 {
+                dinh = i;
+            }
             duoi = duoi.max(p.1);
         }
-        // số lát ngang mỗi pixel: vật nhỏ thì cắt dày hơn để kết quả vẫn trơn
-        let day = if duoi - tren < 24.0 { 6 } else if duoi - tren < 80.0 { 3 } else { 1 };
-        let b = 1.0 / day as f64;
-        let (k0, k1) = (((tren + 0.5) * day as f64 - 0.5).ceil() as i64, ((duoi + 0.5) * day as f64 - 0.5).floor() as i64);
+        let tren = dg[dinh].1;
+        let cao = duoi - tren;
+        let b = if cao < 24.0 { 1.0 / 6.0 } else if cao < 80.0 { 1.0 / 3.0 } else { 1.0 };
+        // hai chuỗi cạnh trái, phải của đa giác lồi: chỗ bắt đầu, độ dốc, và mép dưới của cạnh đang xét
+        let canh = |i: usize, j: usize| {
+            let (p, q) = (dg[i], dg[j]);
+            let m = if q.1 - p.1 > 1e-9 { (q.0 - p.0) / (q.1 - p.1) } else { 0.0 };
+            (p.0 - m * p.1, m, q.1)
+        };
+        let (mut i, mut j) = ((dinh + 1) % n, (dinh + n - 1) % n);
+        let (mut ci, mut cj) = (canh(dinh, i), canh(dinh, j));
         let (mut chung, mut ro) = (0.0, 0.0);
-        // hai chuỗi cạnh trái, phải của đa giác lồi
-        let dinh = (0..n).min_by(|&a, &c| dg[a].1.total_cmp(&dg[c].1)).unwrap();
-        let (mut i, mut j) = (dinh, dinh);
-        let mut nuoc_i = 0;
-        let mut nuoc_j = 0;
-        for k in k0..=k1 {
-            let y = (k as f64 + 0.5) * b - 0.5;
-            while nuoc_i < n && dg[(i + 1) % n].1 < y {
-                i = (i + 1) % n;
-                nuoc_i += 1;
+        let (le, rong) = (0.5 - self.x0 as f64, self.w as f64);
+        let mut y0 = tren;
+        // lát xếp thẳng hàng với hàng pixel (hàng r phủ từ r - 0,5 tới r + 0,5)
+        let mut k = ((tren + 0.5) / b).floor() + 1.0;
+        for _ in 0..4096 {
+            let y1 = (k * b - 0.5).min(duoi);
+            let (y, day) = (0.5 * (y0 + y1), y1 - y0);
+            for _ in 0..n {
+                if ci.2 >= y {
+                    break;
+                }
+                let t = (i + 1) % n;
+                ci = canh(i, t);
+                i = t;
             }
-            while nuoc_j < n && dg[(j + n - 1) % n].1 < y {
-                j = (j + n - 1) % n;
-                nuoc_j += 1;
+            for _ in 0..n {
+                if cj.2 >= y {
+                    break;
+                }
+                let t = (j + n - 1) % n;
+                cj = canh(j, t);
+                j = t;
             }
-            let cat = |p: (f64, f64), q: (f64, f64)| if (q.1 - p.1).abs() < 1e-9 { q.0 } else { p.0 + (q.0 - p.0) * ((y - p.1) / (q.1 - p.1)).clamp(0.0, 1.0) };
-            let (a, c) = (cat(dg[i], dg[(i + 1) % n]), cat(dg[j], dg[(j + n - 1) % n]));
-            let (a, c) = if a < c { (a, c) } else { (c, a) };
+            let (a, c) = (ci.0 + ci.1 * y + le, cj.0 + cj.1 * y + le);
+            let (a, c) = (a.min(c), a.max(c));
             let dong = (y + 0.5).floor() as i64 - self.y0 as i64;
-            let (a, c) = (a - self.x0 as f64 + 0.5, c - self.x0 as f64 + 0.5);
             if dong < 0 || dong >= self.h as i64 {
-                ro += (c - a) * b;
-                continue;
+                ro += (c - a) * day;
+            } else {
+                let (m, r) = self.tich(dong as usize, a, c);
+                chung += m * day;
+                ro += (r + (0f64.min(c) - a).max(0.0) + (c - rong.max(a)).max(0.0)) * day;
             }
-            chung += self.tich(&self.don_m, dong as usize, a, c) * b;
-            let ngoai = (0f64.min(c) - a).max(0.0) + (c - (self.w as f64).max(a)).max(0.0);
-            ro += (self.tich(&self.don_ro, dong as usize, a, c) + ngoai) * b;
+            if y1 >= duoi {
+                break;
+            }
+            y0 = y1;
+            k += 1.0;
         }
         (chung, ro)
     }
@@ -213,12 +234,32 @@ impl MatNa {
                     ro += (c - a) * b;
                     continue;
                 }
-                chung += self.tich(&self.don_m, dong as usize, a, c) * b;
-                let ngoai = (0f64.min(c) - a).max(0.0) + (c - (self.w as f64).max(a)).max(0.0);
-                ro += (self.tich(&self.don_ro, dong as usize, a, c) + ngoai) * b;
+                let (m, r) = self.tich(dong as usize, a, c);
+                chung += m * b;
+                ro += (r + (0f64.min(c) - a).max(0.0) + (c - (self.w as f64).max(a)).max(0.0)) * b;
             }
         }
         (chung, ro)
+    }
+
+    /// Phần còn lại khi các đa giác lồi này đã chiếm chỗ: mặt nạ mới, (phần của chúng nằm trong vật, phần nằm ở chỗ biết rõ).
+    pub fn tru(&self, dg: &[Vec<(f64, f64)>]) -> (MatNa, f64, f64) {
+        let (mut m, mut ro) = (self.m.clone(), self.ro.clone());
+        for d in dg {
+            crate::anh::to_da_giac(std::slice::from_ref(d), self.w, self.h, self.x0, self.y0, |j, a, b| {
+                m[j * self.w + a..j * self.w + b].fill(0);
+                ro[j * self.w + a..j * self.w + b].fill(0);
+            });
+        }
+        let dem = |a: &[u8]| a.iter().map(|v| *v as u32).sum::<u32>() as f64;
+        let (c, mut r) = (self.dien_tich - dem(&m), dem(&self.ro) - dem(&ro));
+        // phần thò ra ngoài khung
+        let (x0, y0) = (self.x0 as f64 - 0.5, self.y0 as f64 - 0.5);
+        let (x1, y1) = (x0 + self.w as f64, y0 + self.h as f64);
+        for d in dg {
+            r += (dien_tich(d) - dien_tich(&giao_loi(d, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))).max(0.0);
+        }
+        (MatNa::moi(self.x0, self.y0, self.w, self.h, m, ro), c, r)
     }
 
     /// Mức không khớp giữa đa giác lồi và mặt nạ: 1 - IoU, chỉ tính chỗ biết rõ.
@@ -226,6 +267,11 @@ impl MatNa {
         let (chung, ro) = self.trung(dg);
         1.0 - chung / (ro + self.dien_tich - chung).max(1e-9)
     }
+}
+
+/// Diện tích của một đa giác.
+pub fn dien_tich(p: &[(f64, f64)]) -> f64 {
+    0.5 * (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>().abs()
 }
 
 /// Bao lồi (chuỗi đơn điệu), đi một vòng.
@@ -315,6 +361,30 @@ mod thu {
         assert!((d - (a1 + b1 - c1)).abs() < 8.0 && (e - (a2 + b2 - c2)).abs() < 8.0, "{d} {e}");
         let (d, e) = m.trung_hop(&a, &[]);
         assert!((d - a1).abs() < 1.0 && (e - a2).abs() < 1.0);
+    }
+
+    #[test]
+    fn tru_bot_khoi_dung_san() {
+        // đa giác chạy + đa giác đứng sẵn: tính qua mặt nạ đã trừ phải ra như hợp hai đa giác
+        let (w, h) = (90, 70);
+        let m = MatNa::moi(3, 4, w, h, (0..w * h).map(|k| (k % w < 40) as u8).collect(), (0..w * h).map(|k| (k / w > 6) as u8).collect());
+        let mut a = vec![(5.0, 5.0), (45.0, 8.0), (40.0, 50.0), (8.0, 44.0)];
+        let mut b = vec![(30.0, 20.0), (70.0, 15.0), (104.0, 60.0), (35.0, 55.0)];
+        let (a, b) = (bao_loi(&mut a), vec![bao_loi(&mut b)]);
+        let (m2, c, r) = m.tru(&b);
+        let ((c1, r1), (c2, r2)) = (m.trung_hop(&a, &b), m2.trung(&a));
+        assert!((c + c2 - c1).abs() < 25.0 && (r + r2 - r1).abs() < 25.0, "{} {c1}, {} {r1}", c + c2, r + r2);
+    }
+
+    #[test]
+    fn trung_doi_tron() {
+        // hộp nhích xuống từng 0,1 pixel: phần trùng phải đổi đều chứ không nhảy bậc
+        let (w, h) = (160, 200);
+        let m = MatNa::moi(0, 0, w, h, (0..w * h).map(|k| ((20..140).contains(&(k % w)) && (30..170).contains(&(k / w))) as u8).collect(), vec![1; w * h]);
+        let c: Vec<f64> = (0..40).map(|i| 29.5 - 0.1 * i as f64).map(|y| m.trung(&[(19.5, y), (139.5, y), (139.5, y + 140.0), (19.5, y + 140.0)]).0).collect();
+        for t in c.windows(2) {
+            assert!((t[0] - t[1] - 12.0).abs() < 1.0, "{t:?}");
+        }
     }
 
     #[test]

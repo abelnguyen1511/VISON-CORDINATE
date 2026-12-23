@@ -86,6 +86,9 @@ pub fn dung_hinh(goc: &[GocNhin], cd: CaiDat) -> Option<HinhVat> {
     Some(HinhVat::don(don, sai))
 }
 
+/// Pixel không khối nào che mà cách mép khối gần nhất quá chừng này pixel thì coi là chưa rõ của ai (bóng đổ giữa hai vật chẳng hạn).
+const LOANG: usize = 5;
+
 /// Mỗi pixel của mặt nạ thuộc khối nào (số thứ tự), theo khối mà tia nhìn gặp trước. Pixel không khối nào che thì theo pixel gần nhất.
 fn chia_pixel(g: &GocNhin, ks: &[Khoi]) -> Vec<u8> {
     const TRONG: u8 = 255;
@@ -103,18 +106,19 @@ fn chia_pixel(g: &GocNhin, ks: &[Khoi]) -> Vec<u8> {
             hang.push(k);
         }
     }
-    // loang ra các pixel còn trống
-    let mut dau = 0;
-    while dau < hang.len() {
-        let k = hang[dau];
-        dau += 1;
-        let (i, j) = (k % w, k / w);
-        for (a, b) in [(i.wrapping_sub(1), j), (i + 1, j), (i, j.wrapping_sub(1)), (i, j + 1)] {
-            if a < w && b < h && g.m.m[b * w + a] > 0 && nh[b * w + a] == TRONG {
-                nh[b * w + a] = nh[k];
-                hang.push(b * w + a);
+    // loang ra các pixel còn trống ở sát mép
+    for _ in 0..LOANG {
+        let mut sau = vec![];
+        for &k in &hang {
+            let (i, j) = (k % w, k / w);
+            for (a, b) in [(i.wrapping_sub(1), j), (i + 1, j), (i, j.wrapping_sub(1)), (i, j + 1)] {
+                if a < w && b < h && g.m.m[b * w + a] > 0 && nh[b * w + a] == TRONG {
+                    nh[b * w + a] = nh[k];
+                    sau.push(b * w + a);
+                }
             }
         }
+        hang = sau;
     }
     nh
 }
@@ -135,9 +139,18 @@ fn mau_giua(g: &GocNhin, nh: &[u8], so: u8, mau: Mau) -> [f32; 3] {
     })
 }
 
+/// Chỉ nhận khi một khối đơn khớp gần như hoàn toàn. Dùng cho mảng có thể là bàn tay: tay không giống khối nào cả.
+pub fn mot_khoi(g: GocNhin, cd: CaiDat, mau: Mau) -> Option<(GocNhin, HinhVat)> {
+    let goc = [g.voi_mau(mau)];
+    let k = *khop(&goc, cd, &CAC_DANG).first()?;
+    let [g] = goc;
+    let h = HinhVat::don(k, g.m.sai(cd.sai_mep));
+    (h.lech_bong < 2.0).then_some((g, h))
+}
+
 /// Dựng hình cho một mảng mặt nạ chưa biết là một vật hay nhiều vật che nhau. Trả về từng vật kèm góc nhìn riêng của nó.
 pub fn tach_dung(g: GocNhin, cd: CaiDat, mau: Mau) -> Vec<(GocNhin, HinhVat)> {
-    let goc = [g];
+    let goc = [g.voi_mau(mau)];
     let Some(h) = dung_hinh(&goc, cd) else { return vec![] };
     let [g] = goc;
     if h.cac.len() < 2 {
@@ -165,7 +178,7 @@ pub fn tach_dung(g: GocNhin, cd: CaiDat, mau: Mau) -> Vec<(GocNhin, HinhVat)> {
     let mut kq = vec![];
     for v in nhom {
         let Some(g2) = loc(&g, |k| v.contains(&(nh[k] as usize))) else { continue };
-        let goc = [g2];
+        let goc = [g2.voi_mau(mau)];
         if let Some(t) = dung_hinh(&goc, cd) {
             let [g2] = goc;
             kq.push((g2, t));
