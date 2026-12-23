@@ -1,8 +1,7 @@
-//! Hình 3D cuối cùng của vật: khối cơ bản nếu khớp tốt, không thì lăng trụ đáy bất kỳ, hoặc trường độ cao.
-//!
-//! Dù là dáng nào cũng đọc ra được cùng một kiểu: mỗi cột đứng trên mặt gỗ là một đoạn [đáy, đỉnh].
+//! Hình 3D cuối cùng của vật: một khối cơ bản nếu khớp, không thì ghép vài khối. Một mảng mặt nạ có thể là nhiều vật che nhau: tách ra.
+use crate::ghep::{cach, khop_ghep, loc};
 use crate::hinh_hoc::chieu;
-use crate::khop::{khop, CaiDat, GocNhin, Khoi, CAC_DANG};
+use crate::khop::{khop, la_coc, CaiDat, GocNhin, Khoi, CAC_DANG};
 
 /// Bản đồ cột trên mặt gỗ, ô nhỏ cạnh `buoc`. Đỉnh 0 là trống.
 #[derive(Clone, Debug, Default)]
@@ -37,32 +36,136 @@ pub enum TuDo {
 
 #[derive(Clone, Debug)]
 pub struct HinhVat {
-    /// Khối cơ bản khớp nhất: luôn có, dùng khi cần mô tả gọn.
-    pub khoi: Khoi,
-    /// Dáng tự do, khi khối cơ bản không tả nổi vật.
-    pub tu_do: Option<TuDo>,
-    /// Mức không khớp của dáng được chọn.
+    /// Các khối ghép thành vật, khối to nhất đứng đầu.
+    pub cac: Vec<Khoi>,
+    /// Mức không khớp của cả nhóm.
     pub lech: f64,
+    /// Bóng lệch mặt nạ bao nhiêu lần sai số thường gặp: dưới 3 là khớp tốt
+    pub lech_bong: f64,
+    /// Độ cao mạng đo phải nhân với số này
+    pub he: f64,
 }
 
 impl HinhVat {
+    fn don(k: Khoi, sai: f64) -> HinhVat {
+        HinhVat { cac: vec![k], lech: k.lech, lech_bong: k.lech_bong / sai, he: k.he }
+    }
+
+    pub fn cao(&self) -> f64 {
+        self.cac.iter().map(|k| k.cao()).fold(0.0, f64::max)
+    }
+
+    /// Đoạn [đáy, đỉnh] của vật trên cột đứng qua (x, y), gộp các khối.
     pub fn cot(&self, x: f64, y: f64) -> Option<(f64, f64)> {
-        match &self.tu_do {
-            None => self.khoi.cot(x, y),
-            Some(TuDo::LangTru(b) | TuDo::TruongCao(b)) => {
-                let d = b.tai(x, y);
-                (d > 0.0).then_some((0.0, d))
+        self.cac.iter().filter_map(|k| k.cot(x, y)).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
+}
+
+/// Khối đơn khớp tới mức này (lần sai số mép) thì khỏi thử ghép.
+const CAN_GHEP: f64 = 3.0;
+
+/// Dựng hình của một vật đã biết chắc là một vật. Góc đầu tiên là góc mới nhất.
+pub fn dung_hinh(goc: &[GocNhin], cd: CaiDat) -> Option<HinhVat> {
+    let don = *khop(goc, cd, &CAC_DANG).first()?;
+    let sai = goc[0].m.sai(cd.sai_mep);
+    if don.lech_bong > CAN_GHEP * sai {
+        if let Some(g) = khop_ghep(goc, cd, &don, 3) {
+            let mut cac = g.cac;
+            if let Some(k) = la_coc(goc, &Khoi { he: g.he, ..cac[0] }) {
+                cac[0] = k;
+            }
+            return Some(HinhVat { cac, lech: g.lech, lech_bong: g.lech_bong / sai, he: g.he });
+        }
+    }
+    Some(HinhVat::don(don, sai))
+}
+
+/// Mỗi pixel của mặt nạ thuộc khối nào (số thứ tự), theo khối mà tia nhìn gặp trước. Pixel không khối nào che thì theo pixel gần nhất.
+fn chia_pixel(g: &GocNhin, ks: &[Khoi]) -> Vec<u8> {
+    const TRONG: u8 = 255;
+    let (w, h) = (g.m.w, g.m.h);
+    let mut nh = vec![TRONG; w * h];
+    let mut hang: Vec<usize> = vec![];
+    for k in 0..w * h {
+        if g.m.m[k] == 0 {
+            continue;
+        }
+        let d = g.tt.tia((g.m.x0 + (k % w) as i32) as f64, (g.m.y0 + (k / w) as i32) as f64);
+        let gan = ks.iter().enumerate().filter_map(|(i, t)| t.gap(&g.o, &d).map(|z| (i, z))).max_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((i, _)) = gan {
+            nh[k] = i as u8;
+            hang.push(k);
+        }
+    }
+    // loang ra các pixel còn trống
+    let mut dau = 0;
+    while dau < hang.len() {
+        let k = hang[dau];
+        dau += 1;
+        let (i, j) = (k % w, k / w);
+        for (a, b) in [(i.wrapping_sub(1), j), (i + 1, j), (i, j.wrapping_sub(1)), (i, j + 1)] {
+            if a < w && b < h && g.m.m[b * w + a] > 0 && nh[b * w + a] == TRONG {
+                nh[b * w + a] = nh[k];
+                hang.push(b * w + a);
             }
         }
     }
+    nh
+}
 
-    pub fn dang(&self) -> i32 {
-        match self.tu_do {
-            None => self.khoi.dang as i32,
-            Some(TuDo::LangTru(_)) => 10,
-            Some(TuDo::TruongCao(_)) => 11,
+/// Màu của từng pixel mặt nạ (Y, U, V), để biết hai khối có cùng một vật không.
+pub type Mau<'a> = &'a dyn Fn(i32, i32) -> [f32; 3];
+
+fn mau_giua(g: &GocNhin, nh: &[u8], so: u8, mau: Mau) -> [f32; 3] {
+    let w = g.m.w;
+    let ds: Vec<[f32; 3]> = (0..nh.len()).filter(|&k| nh[k] == so).step_by(3).map(|k| mau(g.m.x0 + (k % w) as i32, g.m.y0 + (k / w) as i32)).collect();
+    if ds.is_empty() {
+        return [0.0; 3];
+    }
+    [0, 1, 2].map(|c| {
+        let mut v: Vec<f32> = ds.iter().map(|x| x[c]).collect();
+        let k = v.len() / 2;
+        *v.select_nth_unstable_by(k, f32::total_cmp).1
+    })
+}
+
+/// Dựng hình cho một mảng mặt nạ chưa biết là một vật hay nhiều vật che nhau. Trả về từng vật kèm góc nhìn riêng của nó.
+pub fn tach_dung(g: GocNhin, cd: CaiDat, mau: Mau) -> Vec<(GocNhin, HinhVat)> {
+    let goc = [g];
+    let Some(h) = dung_hinh(&goc, cd) else { return vec![] };
+    let [g] = goc;
+    if h.cac.len() < 2 {
+        return vec![(g, h)];
+    }
+    let nh = chia_pixel(&g, &h.cac);
+    let ms: Vec<[f32; 3]> = (0..h.cac.len()).map(|i| mau_giua(&g, &nh, i as u8, mau)).collect();
+    // hai khối là một vật khi chạm nhau hoặc cùng màu: khe hở giữa hai vật che nhau thì camera không nhìn thấy được
+    let chung = |i: usize, j: usize| {
+        let (a, b) = (ms[i], ms[j]);
+        let cung_mau = (a[1] - b[1]).hypot(a[2] - b[2]) < 9.0 && (a[0] / b[0].max(1.0)).ln().abs() < 0.45;
+        cung_mau || cach(&h.cac[i], &h.cac[j]) < 0.12 && (a[1] - b[1]).hypot(a[2] - b[2]) < 18.0
+    };
+    let mut nhom: Vec<Vec<usize>> = vec![];
+    for i in 0..h.cac.len() {
+        let (dinh, mut roi): (Vec<_>, Vec<_>) = nhom.into_iter().partition(|v| v.iter().any(|&j| chung(i, j)));
+        let mut m: Vec<usize> = dinh.into_iter().flatten().collect();
+        m.push(i);
+        roi.push(m);
+        nhom = roi;
+    }
+    if nhom.len() < 2 {
+        return vec![(g, h)];
+    }
+    let mut kq = vec![];
+    for v in nhom {
+        let Some(g2) = loc(&g, |k| v.contains(&(nh[k] as usize))) else { continue };
+        let goc = [g2];
+        if let Some(t) = dung_hinh(&goc, cd) {
+            let [g2] = goc;
+            kq.push((g2, t));
         }
     }
+    kq
 }
 
 /// Khung làm việc trên mặt gỗ: bao mặt nạ chiếu xuống z = 0 và z = h.
@@ -130,13 +233,13 @@ fn cham_lang_tru(g: &GocNhin, b: &BanDo, h: f64, cd: &CaiDat) -> (f64, f64) {
     let he = if c > 1e-6 { (a / c).clamp(0.4, 2.5) } else { 1.0 };
     let s = 0.06 + cd.sai_cao * h;
     let r: f64 = z.iter().zip(&g.tia).map(|(z, (_, d))| z.map_or(3.0, |z| ((z - he * d).abs() / s).min(3.0))).sum::<f64>() / n as f64;
-    (truot as f64 / n as f64 + cd.tin_cao * (r + cd.lech_he(he, h)), he)
+    (cd.lech_bong(truot as f64 / n as f64, g.m.sai(cd.sai_mep)) + cd.tin_cao * r + cd.tin_he * cd.lech_he(he, h), he)
 }
 
 fn lang_tru(g: &GocNhin, cd: &CaiDat) -> Option<(BanDo, f64)> {
     let h0 = g.phan_vi(0.9)?.clamp(0.08, 0.7 * g.o[2]);
     let mut b = khung(g, 1.5 * h0);
-    let mut thu = |h: f64| if day_lang_tru(g, h, &mut b) < 6 { 9.0 } else { cham_lang_tru(g, &b, h, cd).0 };
+    let mut thu = |h: f64| if day_lang_tru(g, h, &mut b) < 6 { 999.0 } else { cham_lang_tru(g, &b, h, cd).0 };
     let ds: Vec<f64> = (0..16).map(|i| h0 * (0.6 + 0.06 * i as f64)).collect();
     let e: Vec<f64> = ds.iter().map(|&h| thu(h)).collect();
     let i = (0..ds.len()).min_by(|&a, &b| e[a].total_cmp(&e[b])).unwrap();
@@ -262,39 +365,12 @@ fn sach_mep(g: &GocNhin, z: &[f32]) -> Vec<f32> {
     r
 }
 
-/// Dựng hình của một vật từ các góc nhìn (góc đầu tiên là góc mới nhất, có độ cao mạng đo thì tốt hơn).
-pub fn dung_hinh(goc: &[GocNhin], cd: CaiDat) -> Option<HinhVat> {
-    let ds = khop(goc, cd, &CAC_DANG);
-    let khoi = *ds.first()?;
-    let mut kq = HinhVat { khoi, tu_do: None, lech: khoi.lech };
-    let g = &goc[0];
-    if g.tia.is_empty() || goc.len() > 1 {
-        return Some(kq);
+/// Dựng riêng bằng dáng tự do, để so sánh: 1 lăng trụ đáy bất kỳ, 2 trường độ cao. Kèm mức không khớp của lăng trụ.
+pub fn dung_thu(g: &GocNhin, cd: CaiDat, kieu: i32) -> Option<(TuDo, f64)> {
+    let khoi = *khop(std::slice::from_ref(g), cd, &CAC_DANG).first()?;
+    if kieu == 1 {
+        return lang_tru(g, &cd).map(|t| (TuDo::LangTru(t.0), t.1));
     }
-    let lt = lang_tru(g, &cd);
-    let e = lt.as_ref().map_or(9.0, |t| t.1);
-    // khối cơ bản mà bóng đã trùng mặt nạ thì tin nó: mặt nạ chính xác hơn độ cao mạng đo nhiều
-    if khoi.lech_bong > cd.phat_lang_tru && e + cd.phat_lang_tru < khoi.lech {
-        kq.lech = e;
-        kq.tu_do = lt.map(|t| TuDo::LangTru(t.0));
-    }
-    if khoi.lech_bong > cd.phat_truong && e > cd.phat_truong {
-        if let Some(z) = &g.cao {
-            let he = if khoi.lech < 0.2 { khoi.he } else { 1.0 };
-            kq.tu_do = Some(TuDo::TruongCao(truong_cao(g, &sach_mep(g, z), he)));
-        }
-    }
-    Some(kq)
-}
-
-/// Dựng riêng từng dáng, để so sánh: 0 khối cơ bản, 1 lăng trụ, 2 trường độ cao. Kèm mức không khớp của lăng trụ.
-pub fn dung_thu(goc: &[GocNhin], cd: CaiDat, kieu: i32) -> Option<HinhVat> {
-    let khoi = *khop(goc, cd, &CAC_DANG).first()?;
-    let g = &goc[0];
-    let (tu_do, lech) = match kieu {
-        1 => lang_tru(g, &cd).map(|t| (Some(TuDo::LangTru(t.0)), t.1))?,
-        2 => (Some(TuDo::TruongCao(truong_cao(g, &sach_mep(g, g.cao.as_ref()?), if khoi.lech < 0.2 { khoi.he } else { 1.0 }))), 0.0),
-        _ => (None, khoi.lech),
-    };
-    Some(HinhVat { khoi, tu_do, lech })
+    let he = if khoi.lech_bong < 8.0 * g.m.sai(cd.sai_mep) { khoi.he } else { 0.9 };
+    Some((TuDo::TruongCao(truong_cao(g, &sach_mep(g, g.cao.as_ref()?), he)), 0.0))
 }

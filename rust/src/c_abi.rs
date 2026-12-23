@@ -3,7 +3,7 @@ use crate::do_sau::Sau;
 use crate::gia_lap::{self, Anh, Canh, Den, Khoi};
 use crate::hinh_hoc::TuThe;
 use crate::khop::{khop, CaiDat, GocNhin, CAC_DANG};
-use crate::hinh_vat::{dung_hinh, dung_thu};
+use crate::hinh_vat::{dung_hinh, dung_thu, tach_dung, HinhVat, TuDo};
 use crate::mat_na::MatNa;
 use crate::tach::{self, AnhYuv, Chuan, Nguong};
 use std::slice::{from_raw_parts as doc, from_raw_parts_mut as ghi};
@@ -30,8 +30,8 @@ unsafe fn cai_dat(c: *const f64) -> CaiDat {
     if c.is_null() {
         return CaiDat::default();
     }
-    let c = doc(c, 6);
-    CaiDat { tin_cao: c[0], sai_cao: c[1], sai_he: c[2], tron: c[3], phat_lang_tru: c[4], phat_truong: c[5] }
+    let c = doc(c, 5);
+    CaiDat { sai_mep: c[0], tin_cao: c[1], sai_cao: c[2], tin_he: c[3], tron: c[4] }
 }
 
 /// Tạo một góc nhìn của vật `so`. nhan: ảnh số của vật (w*h). cao: độ cao mạng đo cho từng pixel (w*h) hoặc null.
@@ -67,47 +67,59 @@ pub unsafe extern "C" fn kh_goc_xoa(g: *mut GocNhin) {
     }
 }
 
-/// Khớp khối cho các góc nhìn. ra: mỗi dòng 9 số (dáng, 6 tham số, độ lệch, hệ số độ cao), tốt nhất trước. Trả về số dòng.
+/// Khớp khối cho các góc nhìn. ra: mỗi dòng 11 số (dáng, 6 tham số, độ lệch, hệ số độ cao, lệch bóng, lệch độ cao), tốt nhất trước. Trả về số dòng.
 /// # Safety
-/// goc: n con trỏ do `kh_goc` tạo; ra: đủ 9 * toi_da số. n góc bị lấy đi và xoá luôn.
+/// goc: n con trỏ do `kh_goc` tạo; ra: đủ 11 * toi_da số. n góc bị lấy đi và xoá luôn.
 #[no_mangle]
 pub unsafe extern "C" fn kh_khop(goc: *const *mut GocNhin, n: i32, cd: *const f64, ra: *mut f64, toi_da: i32) -> i32 {
     let g: Vec<GocNhin> = doc(goc, n as usize).iter().map(|p| *Box::from_raw(*p)).collect();
     let cd = cai_dat(cd);
     let ds = khop(&g, cd, &CAC_DANG);
-    let ra = ghi(ra, 9 * toi_da as usize);
+    let ra = ghi(ra, 11 * toi_da as usize);
     let n = ds.len().min(toi_da as usize);
-    for (k, r) in ds.iter().zip(ra.chunks_mut(9)) {
+    for (k, r) in ds.iter().zip(ra.chunks_mut(11)) {
         r[0] = k.dang as i32 as f64;
         r[1..7].copy_from_slice(&k.p);
-        r[7] = k.lech;
-        r[8] = k.he;
+        r[7..11].copy_from_slice(&[k.lech, k.he, k.lech_bong, k.lech_cao]);
     }
     n as i32
 }
 
-/// Dựng hình 3D của vật trên lưới cột (x0, y0, buoc, nx, ny): mỗi cột là đoạn [đáy, đỉnh], đỉnh <= đáy là trống.
-/// ts: 12 số: khối cơ bản khớp nhất (9 số như `kh_khop`), lệch bóng, lệch độ cao, lệch của dáng được chọn.
-/// kieu: -1 tự chọn dáng; 0, 1, 2 ép dùng khối cơ bản, lăng trụ, trường độ cao. Trả về dáng: 0..8 khối cơ bản, 10 lăng trụ, 11 trường độ cao, -1 không dựng được.
-/// # Safety
-/// goc: n con trỏ do `kh_goc` tạo, bị lấy đi và xoá luôn; day, dinh: đủ nx*ny số.
-#[no_mangle]
-pub unsafe extern "C" fn kh_hinh(goc: *const *mut GocNhin, n: i32, cd: *const f64, x0: f64, y0: f64, buoc: f64, nx: i32, ny: i32, kieu: i32, day: *mut f32, dinh: *mut f32, ts: *mut f64) -> i32 {
-    let g: Vec<GocNhin> = doc(goc, n as usize).iter().map(|p| *Box::from_raw(*p)).collect();
-    let Some(h) = (if kieu < 0 { dung_hinh(&g, cai_dat(cd)) } else { dung_thu(&g, cai_dat(cd), kieu) }) else { return -1 };
-    let (nx, ny) = (nx as usize, ny as usize);
-    let (day, dinh) = (ghi(day, nx * ny), ghi(dinh, nx * ny));
-    for j in 0..ny {
-        for i in 0..nx {
-            let c = h.cot(x0 + (i as f64 + 0.5) * buoc, y0 + (j as f64 + 0.5) * buoc);
-            (day[j * nx + i], dinh[j * nx + i]) = c.map_or((0.0, 0.0), |c| (c.0 as f32, c.1 as f32));
-        }
+/// Ghi hình của vật: 4 số (số khối, lệch chung, hệ số độ cao, lệch bóng theo lần sai số) rồi 7 số mỗi khối (dáng, 6 tham số), tối đa 4 khối.
+fn ghi_hinh(h: &HinhVat, r: &mut [f64]) {
+    r.fill(0.0);
+    let n = h.cac.len().min(4);
+    r[..4].copy_from_slice(&[n as f64, h.lech, h.he, h.lech_bong]);
+    for (k, o) in h.cac.iter().zip(r[4..].chunks_mut(7)).take(4) {
+        o[0] = k.dang as i32 as f64;
+        o[1..7].copy_from_slice(&k.p);
     }
-    let r = ghi(ts, 12);
-    r[0] = h.khoi.dang as i32 as f64;
-    r[1..7].copy_from_slice(&h.khoi.p);
-    r[7..12].copy_from_slice(&[h.khoi.lech, h.khoi.he, h.khoi.lech_bong, h.khoi.lech_cao, h.lech]);
-    h.dang()
+}
+const DAI_HINH: usize = 4 + 4 * 7;
+
+/// Dựng hình của một vật từ các góc nhìn (một khối hoặc ghép vài khối). ra: 32 số, xem `ghi_hinh`. Trả về số khối, 0 nếu không dựng được.
+/// # Safety
+/// goc: n con trỏ do `kh_goc` tạo, bị lấy đi và xoá luôn.
+#[no_mangle]
+pub unsafe extern "C" fn kh_hinh(goc: *const *mut GocNhin, n: i32, cd: *const f64, ra: *mut f64) -> i32 {
+    let g: Vec<GocNhin> = doc(goc, n as usize).iter().map(|p| *Box::from_raw(*p)).collect();
+    let Some(h) = dung_hinh(&g, cai_dat(cd)) else { return 0 };
+    ghi_hinh(&h, ghi(ra, DAI_HINH));
+    h.cac.len() as i32
+}
+
+/// Dựng bằng dáng tự do, để so sánh (1 lăng trụ, 2 trường độ cao): độ cao từng cột của lưới (x0, y0, buoc, nx, ny). Trả về 0 nếu không được.
+/// # Safety
+/// g do `kh_goc` tạo, bị lấy đi và xoá luôn; dinh: đủ nx*ny số.
+#[no_mangle]
+pub unsafe extern "C" fn kh_tu_do(g: *mut GocNhin, cd: *const f64, kieu: i32, x0: f64, y0: f64, buoc: f64, nx: i32, ny: i32, dinh: *mut f32) -> i32 {
+    let g = Box::from_raw(g);
+    let Some((TuDo::LangTru(b) | TuDo::TruongCao(b), _)) = dung_thu(&g, cai_dat(cd), kieu) else { return 0 };
+    let nx = nx as usize;
+    for (k, o) in ghi(dinh, nx * ny as usize).iter_mut().enumerate() {
+        *o = b.tai(x0 + ((k % nx) as f64 + 0.5) * buoc, y0 + ((k / nx) as f64 + 0.5) * buoc) as f32;
+    }
+    1
 }
 
 /// Tách vật (để thử nghiệm). Ảnh NV12 rời: y (w*h), uv (w*h/2) của ảnh lúc này và ảnh mặt gỗ; vung: w/2*h/2.
@@ -198,4 +210,38 @@ pub unsafe extern "C" fn ta_tim_sau(y: *const u8, uv: *const u8, yc: *const u8, 
     }
     *ms = t.elapsed().as_secs_f64() * 1e3;
     n as i32
+}
+
+/// Dựng hình mọi vật từ ảnh số của vật và độ cao (do `ta_tim_sau` tính), tách các vật che nhau. nhan được đánh số lại: vật thứ i mang số i + 1.
+/// y, uv: ảnh lúc này (để so màu các khối). ra: 32 số mỗi vật, xem `ghi_hinh`. Trả về số vật.
+/// # Safety
+/// Con trỏ phải trỏ tới đủ dữ liệu: ra 32*toi_da số.
+#[no_mangle]
+pub unsafe extern "C" fn pt_dung(y: *const u8, uv: *const u8, w: i32, h: i32, hh: *const f64, k: *const f64, nhan: *mut u8, cao: *const f32, ra: *mut f64, toi_da: i32) -> i32 {
+    let (w, h) = (w as usize, h as usize);
+    let tt = TuThe::tu_h(&*(hh as *const [f64; 9]), &*(k as *const [f64; 9]));
+    let (y, uv, cao, nhan) = (doc(y, w * h), doc(uv, w * h / 2), doc(cao, w * h), ghi(nhan, w * h));
+    let mau = |i: i32, j: i32| {
+        let (i, j) = (i as usize, j as usize);
+        let q = (j / 2 * (w / 2) + i / 2) * 2;
+        [y[j * w + i] as f32 - 16.0, uv[q] as f32 - 128.0, uv[q + 1] as f32 - 128.0]
+    };
+    let n = nhan.iter().copied().max().unwrap_or(0);
+    let mut kq = vec![];
+    for so in 1..=n {
+        let Some(m) = MatNa::tu_nhan(nhan, w, h, so, 4) else { continue };
+        let z: Vec<f32> = (0..m.w * m.h).map(|k| if m.m[k] > 0 { cao[(m.y0 as usize + k / m.w) * w + (m.x0 + (k % m.w) as i32) as usize] } else { 0.0 }).collect();
+        kq.extend(tach_dung(GocNhin::moi(tt, m, Some(&z)), CaiDat::default(), &mau));
+    }
+    nhan.fill(0);
+    kq.truncate(toi_da as usize);
+    for (i, (g, _)) in kq.iter().enumerate() {
+        for k in (0..g.m.m.len()).filter(|&k| g.m.m[k] > 0) {
+            nhan[(g.m.y0 as usize + k / g.m.w) * w + (g.m.x0 + (k % g.m.w) as i32) as usize] = i as u8 + 1;
+        }
+    }
+    for ((_, h), r) in kq.iter().zip(ghi(ra, DAI_HINH * toi_da as usize).chunks_mut(DAI_HINH)) {
+        ghi_hinh(h, r);
+    }
+    kq.len() as i32
 }

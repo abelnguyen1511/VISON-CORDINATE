@@ -14,9 +14,16 @@ pub struct MatNa {
     don_m: Vec<f32>,
     don_ro: Vec<f32>,
     pub dien_tich: f64,
+    /// Số pixel nằm trên đường viền
+    pub chu_vi: f64,
 }
 
 impl MatNa {
+    /// Mép sai `mep` pixel thì độ trùng (IoU) hụt đi cỡ này.
+    pub fn sai(&self, mep: f64) -> f64 {
+        mep * self.chu_vi / self.dien_tich.max(1.0) + 0.003
+    }
+
     pub fn moi(x0: i32, y0: i32, w: usize, h: usize, m: Vec<u8>, ro: Vec<u8>) -> MatNa {
         let don = |a: &[u8]| {
             let mut d = vec![0f32; (w + 1) * h];
@@ -31,7 +38,12 @@ impl MatNa {
         };
         let (don_m, don_ro) = (don(&m), don(&ro));
         let dien_tich = m.iter().map(|&v| v as f64).sum();
-        MatNa { x0, y0, w, h, m, ro, don_m, don_ro, dien_tich }
+        let co = |i: isize, j: isize| i >= 0 && j >= 0 && i < w as isize && j < h as isize && m[j as usize * w + i as usize] > 0;
+        let chu_vi = (0..w * h).filter(|&k| m[k] > 0).filter(|&k| {
+            let (i, j) = ((k % w) as isize, (k / w) as isize);
+            !(co(i - 1, j) && co(i + 1, j) && co(i, j - 1) && co(i, j + 1))
+        }).count() as f64;
+        MatNa { x0, y0, w, h, m, ro, don_m, don_ro, dien_tich, chu_vi }
     }
 
     /// Cắt từ ảnh nhãn: vật số `so`, chừa `le` pixel xung quanh. Pixel của vật khác tính là chưa rõ.
@@ -144,6 +156,70 @@ impl MatNa {
         (chung, ro)
     }
 
+    /// Như `trung` nhưng cho phần hợp của nhiều đa giác lồi.
+    pub fn trung_hop(&self, dg: &[(f64, f64)], them: &[Vec<(f64, f64)>]) -> (f64, f64) {
+        let cac = || std::iter::once(dg).chain(them.iter().map(|v| &v[..])).filter(|v| v.len() >= 3);
+        let (mut tren, mut duoi) = (f64::MAX, f64::MIN);
+        for p in cac().flatten() {
+            tren = tren.min(p.1);
+            duoi = duoi.max(p.1);
+        }
+        if duoi < tren {
+            return (0.0, 0.0);
+        }
+        let day = if duoi - tren < 24.0 { 6 } else if duoi - tren < 80.0 { 3 } else { 1 };
+        let b = 1.0 / day as f64;
+        let k0 = ((tren + 0.5) * day as f64 - 0.5).ceil() as i64;
+        let n = (((duoi + 0.5) * day as f64 - 0.5).floor() as i64 - k0 + 1).max(0) as usize;
+        let sl = 1 + them.len();
+        // mỗi lát ngang: khoảng [trái, phải] của từng đa giác
+        let mut kh = vec![(f64::MAX, f64::MIN); n * sl];
+        for (q, v) in cac().enumerate() {
+            for i in 0..v.len() {
+                let (p, r) = (v[i], v[(i + 1) % v.len()]);
+                let (p, r) = if p.1 < r.1 { (p, r) } else { (r, p) };
+                if r.1 - p.1 < 1e-9 {
+                    continue;
+                }
+                let a = (((p.1 + 0.5) * day as f64 - 0.5).ceil() as i64 - k0).max(0) as usize;
+                let m = (r.0 - p.0) / (r.1 - p.1);
+                for k in a..n {
+                    let y = (k as i64 + k0) as f64 * b + 0.5 * b - 0.5;
+                    if y > r.1 {
+                        break;
+                    }
+                    let x = p.0 + m * (y - p.1);
+                    let o = &mut kh[k * sl + q];
+                    *o = (o.0.min(x), o.1.max(x));
+                }
+            }
+        }
+        let (mut chung, mut ro) = (0.0, 0.0);
+        for k in 0..n {
+            let ds = &mut kh[k * sl..][..sl];
+            ds.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            let y = (k as i64 + k0) as f64 * b + 0.5 * b - 0.5;
+            let dong = (y + 0.5).floor() as i64 - self.y0 as i64;
+            let mut het = f64::MIN;
+            for &(a, c) in ds.iter().filter(|t| t.1 >= t.0) {
+                let a = a.max(het);
+                if c <= a {
+                    continue;
+                }
+                het = c;
+                let (a, c) = (a - self.x0 as f64 + 0.5, c - self.x0 as f64 + 0.5);
+                if dong < 0 || dong >= self.h as i64 {
+                    ro += (c - a) * b;
+                    continue;
+                }
+                chung += self.tich(&self.don_m, dong as usize, a, c) * b;
+                let ngoai = (0f64.min(c) - a).max(0.0) + (c - (self.w as f64).max(a)).max(0.0);
+                ro += (self.tich(&self.don_ro, dong as usize, a, c) + ngoai) * b;
+            }
+        }
+        (chung, ro)
+    }
+
     /// Mức không khớp giữa đa giác lồi và mặt nạ: 1 - IoU, chỉ tính chỗ biết rõ.
     pub fn lech(&self, dg: &[(f64, f64)]) -> f64 {
         let (chung, ro) = self.trung(dg);
@@ -225,6 +301,19 @@ mod thu {
         assert!((c - 49.0).abs() < 0.3 && (r - 49.0).abs() < 0.3, "{c} {r}");
         let nguoc = [tg[2], tg[1], tg[0]];
         assert!((a.trung(&nguoc).0 - c).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hop_hai_da_giac() {
+        let (w, h) = (90, 70);
+        let m = MatNa::moi(0, 0, w, h, (0..w * h).map(|k| (k % w < 40) as u8).collect(), vec![1; w * h]);
+        let a = vec![(5.0, 5.0), (45.0, 8.0), (40.0, 50.0), (8.0, 44.0)];
+        let b = vec![(30.0, 20.0), (70.0, 15.0), (80.0, 60.0), (35.0, 55.0)];
+        let ((a1, a2), (b1, b2), (c1, c2)) = (m.trung(&a), m.trung(&b), m.trung(&giao_loi(&a, &b)));
+        let (d, e) = m.trung_hop(&a, std::slice::from_ref(&b));
+        assert!((d - (a1 + b1 - c1)).abs() < 8.0 && (e - (a2 + b2 - c2)).abs() < 8.0, "{d} {e}");
+        let (d, e) = m.trung_hop(&a, &[]);
+        assert!((d - a1).abs() < 1.0 && (e - a2).abs() < 1.0);
     }
 
     #[test]
