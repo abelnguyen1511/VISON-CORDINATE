@@ -1,38 +1,223 @@
-//! Chương trình chính: nhìn tấm gỗ có lưới bằng một camera, cho biết vị trí và hình 3D của từng vật.
+//! Chương trình chính: nhìn tấm gỗ có lưới bằng một camera, cho biết vị trí và hình 3D của từng vật, và đưa chúng cho AI dưới dạng input đã
+//! chuẩn hoá.
 mod cam;
 mod mang;
 mod may;
+mod nen;
+mod phat;
+mod web;
 
-use std::path::PathBuf;
+use may::{CauHinh, May, Xuat};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use tam_go::hinh_hoc::M3;
+use tam_go::quan_sat::HoSo;
 
-fn main() {
-    let goc = PathBuf::from("/home/ollama002/PROJECT/Visual-embedding/toa_do_tam_go");
-    let k = [1212.371489167986, 0.0, 853.8515691349725, 0.0, 1212.371489167986, 648.2117261566617, 0.0, 0.0, 1.0];
-    let d = [0.06383887387475831, -0.10444290869287612, 0.00010017668055710924, 0.0011573039053213172, 0.0];
-    let dl = goc.join("du_lieu");
-    let ch = may::CauHinh { k, d, mang: Some("/home/ollama002/PROJECT/aiv2/models/da2_s_518x392_fp16.engine".into()), go_rieng: dl.join("rieng/go_trong_moi.png"), go_san: dl.join("go_trong.png"),
-        tep_luoi: vec![dl.join("rieng/luoi_3d_cam1.json"), dl.join("luoi_cam1.json")] };
-    let a: Vec<String> = std::env::args().collect();
-    if a.len() > 3 && a[1] == "ghi" {
-        cam::ghi(&mut cam::XemKe::moi("http://127.0.0.1:8092".into(), dl.join("luoi_cam1.json"), k), a[2].as_ref(), a[3].parse().unwrap()).unwrap();
-        return;
+const TRO_GIUP: &str = "\
+Đặt vật lên tấm gỗ có lưới, máy cho biết vị trí và hình 3D của từng vật, và đưa cho AI đọc.
+
+    tam-go                          camera 1, xem ở http://<ip-jetson>:8093
+    tam-go --ho-so ho_so/isaac_lab_3.json    đổi cách chuẩn hoá input cho AI
+
+Nguồn hình (mặc định là camera CSI):
+    --cam <số>            camera số mấy (mặc định 1)
+    --fps <số>            số hình mỗi giây (mặc định 30)
+    --xem-ke [địa chỉ]    xem ké hình của chương trình 2D đang chạy (mặc định http://127.0.0.1:8092), không giành camera
+    --tep <thư mục>       phát lại đoạn đã ghi; thêm --lap để phát đi phát lại
+
+Đầu ra:
+    --cong <số>           cổng web (mặc định 8093, 0 là không mở web)
+    --dia-chi <ip>        127.0.0.1: chỉ máy này xem được (mặc định 0.0.0.0)
+    --ho-so <tệp>         hồ sơ chuẩn hoá input (mặc định ho_so/mac_dinh.json)
+    --chia-se <tên>       tên bộ nhớ chung trong /dev/shm (mặc định tam_go, \"\" là không dùng)
+    --nhat-ky <tệp>       ghi kết quả từng khung hình, mỗi dòng một JSON
+
+Khác:
+    --mang <tệp>          engine TensorRT của mạng đo độ sâu (mặc định du_lieu/mang/do_sau.engine)
+    --khong-mang          không dùng mạng đo độ sâu: nhẹ hơn, dựng hình kém chính xác hơn
+    --thu-muc <đường dẫn> thư mục của chương trình (chứa du_lieu/)
+    --ghi <thư mục> [--so-khung <số>]    chỉ ghi hình lại để phát sau, rồi thoát
+    --tro-giup            in bảng này
+";
+
+static DUNG: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn bao_dung(_: i32) {
+    // bấm lần thứ hai thì thoát ngay
+    if DUNG.swap(true, Ordering::SeqCst) {
+        unsafe { libc::_exit(130) };
     }
-    let m = Arc::new(may::May::moi(ch));
-    let ng: Box<dyn cam::Nguon> = match std::env::args().nth(1).as_deref() {
-        Some("ke") => Box::new(cam::XemKe::moi("http://127.0.0.1:8092".into(), dl.join("luoi_cam1.json"), k)),
-        Some(t) => Box::new(cam::Tep::moi(t.as_ref(), true, false)),
-        None => Box::new(cam::CamCsi::moi(1, 30)),
+}
+
+struct Chon {
+    cam: i32,
+    fps: i32,
+    xem_ke: Option<String>,
+    tep: Option<PathBuf>,
+    lap: bool,
+    cong: u16,
+    dia_chi: String,
+    ho_so: Option<PathBuf>,
+    chia_se: String,
+    nhat_ky: Option<PathBuf>,
+    mang: Option<PathBuf>,
+    khong_mang: bool,
+    thu_muc: Option<PathBuf>,
+    ghi: Option<PathBuf>,
+    so_khung: usize,
+}
+
+fn doc_lenh() -> Result<Chon, String> {
+    let mut c = Chon {
+        cam: 1, fps: 30, xem_ke: None, tep: None, lap: false, cong: 8093, dia_chi: "0.0.0.0".into(), ho_so: None, chia_se: "tam_go".into(), nhat_ky: None, mang: None,
+        khong_mang: false, thu_muc: None, ghi: None, so_khung: 300,
     };
-    let t0 = cam::bay_gio();
-    let m2 = m.clone();
-    std::thread::spawn(move || { let mut s = 0; loop { let (x, _) = m2.cho_moi(s, std::time::Duration::from_secs(1)); s = x.stt; if x.loi.is_some() || x.canh.is_none() { println!("{:.2} {} {:?}", x.luc - t0, x.trang_thai, x.loi); } } });
-    let mut truoc = String::new();
-    m.chay(ng, |x| {
-        let s = format!("{} | {}", x.trang_thai, x.vat.iter().map(|v| format!("#{} {:?} ({:.2} {:.2} {:.2} {:.0}°) {:?} lệch {:.3} góc {}", v.so, v.hinh.cac.iter().map(|k| k.dang).collect::<Vec<_>>(), v.vt.x, v.vt.y, v.vt.z, v.vt.goc.to_degrees(), v.tinh_trang, v.lech, v.so_goc)).collect::<Vec<_>>().join("; "));
-        if s != truoc || x.stt % 60 == 0 {
-            println!("{:.2} [{:.0} fps, trễ {:.0} ms, {}] {s}", x.luc - t0, x.fps, (x.xong - x.luc) * 1e3, x.ms.iter().map(|v| format!("{v:.1}")).collect::<Vec<_>>().join(" "));
-            truoc = s;
+    let mut a = std::env::args().skip(1).peekable();
+    while let Some(t) = a.next() {
+        let mut sau = || a.next().ok_or(format!("{t} thiếu giá trị"));
+        let so = |v: String| v.parse::<i64>().map_err(|_| format!("{t} phải là số, không phải \"{v}\""));
+        match t.as_str() {
+            "--cam" => c.cam = so(sau()?)? as i32,
+            "--fps" => c.fps = so(sau()?)?.clamp(1, 60) as i32,
+            "--xem-ke" => c.xem_ke = Some(a.next_if(|v| !v.starts_with("--")).unwrap_or("http://127.0.0.1:8092".into()).trim_end_matches('/').into()),
+            "--tep" => c.tep = Some(sau()?.into()),
+            "--lap" => c.lap = true,
+            "--cong" => c.cong = u16::try_from(so(sau()?)?).map_err(|_| "--cong từ 0 đến 65535")?,
+            "--dia-chi" => c.dia_chi = sau()?,
+            "--ho-so" => c.ho_so = Some(sau()?.into()),
+            "--chia-se" => c.chia_se = sau()?,
+            "--nhat-ky" => c.nhat_ky = Some(sau()?.into()),
+            "--mang" => c.mang = Some(sau()?.into()),
+            "--khong-mang" => c.khong_mang = true,
+            "--thu-muc" => c.thu_muc = Some(sau()?.into()),
+            "--ghi" => c.ghi = Some(sau()?.into()),
+            "--so-khung" => c.so_khung = so(sau()?)?.max(1) as usize,
+            "--tro-giup" | "--help" | "-h" => {
+                print!("{TRO_GIUP}");
+                std::process::exit(0);
+            }
+            _ => return Err(format!("Không có tuỳ chọn {t}. Xem: tam-go --tro-giup")),
+        }
+    }
+    Ok(c)
+}
+
+/// Thư mục của chương trình: chỗ có du_lieu/cam.json, tìm từ tệp chạy và từ thư mục hiện tại đi ngược lên.
+fn tim_goc() -> Option<PathBuf> {
+    let noi = [std::env::current_exe().ok(), std::env::current_dir().ok()];
+    noi.iter().flatten().flat_map(|p| p.ancestors()).find(|p| p.join("du_lieu/cam.json").exists()).map(Path::to_path_buf)
+}
+
+fn thong_so(tep: &Path, cam: i32) -> Result<(M3, [f64; 5]), String> {
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(tep).map_err(|e| format!("{}: {e}", tep.display()))?).map_err(|e| format!("{}: {e}", tep.display()))?;
+    let c = &j[cam.to_string()];
+    let mut d = [0.0; 5];
+    let ok = c["D"].as_array().is_some_and(|a| a.len() == 5 && a.iter().zip(&mut d).all(|(a, d)| a.as_f64().map(|a| *d = a).is_some()));
+    cam::m3(&c["K"]).filter(|_| ok).map(|k| (k, d)).ok_or(format!("{} không có thông số của camera {cam}", tep.display()))
+}
+
+fn dong_nhat_ky(x: &Xuat) -> serde_json::Value {
+    serde_json::json!({
+        "stt": x.stt, "luc": x.luc, "xong": x.xong, "trang_thai": x.trang_thai, "loi": x.loi, "hop_le": x.hop_le, "tay": x.tay.len(), "chua_ro": x.chua_ro.len(), "ms": x.ms,
+        "H": x.canh.as_ref().map(|c| c.luoi.h),
+        "vat": x.vat.iter().map(|v| serde_json::json!({
+            "so": v.so, "ban": v.ban, "vt": [v.vt.x, v.vt.y, v.vt.z, v.vt.goc], "v": v.v, "tinh_trang": v.tinh_trang as i32, "do_luc": v.do_luc, "lech": v.lech, "so_goc": v.so_goc,
+            "khoi": v.hinh.cac.iter().map(|k| serde_json::json!([k.dang as i32, k.p])).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn chay() -> Result<(), String> {
+    let c = doc_lenh()?;
+    let goc = c.thu_muc.clone().or_else(tim_goc).ok_or("Không thấy thư mục du_lieu của chương trình. Chỉ ra bằng --thu-muc")?;
+    let dl = goc.join("du_lieu");
+    let (k, d) = thong_so(&dl.join("cam.json"), c.cam)?;
+    let luoi_2d = dl.join(format!("luoi_cam{}.json", c.cam));
+    let mut nguon: Box<dyn cam::Nguon> = match (&c.xem_ke, &c.tep) {
+        (Some(u), _) => Box::new(cam::XemKe::moi(u.clone(), luoi_2d.clone(), k)),
+        (_, Some(t)) => Box::new(cam::Tep::moi(t, true, c.lap)),
+        _ => Box::new(cam::CamCsi::moi(c.cam, c.fps)),
+    };
+    if let Some(t) = &c.ghi {
+        return cam::ghi(nguon.as_mut(), t, c.so_khung);
+    }
+    let mang = c.mang.clone().unwrap_or_else(|| dl.join("mang/do_sau.engine"));
+    if !c.khong_mang && !mang.exists() {
+        eprintln!("Không có {}: dựng hình chỉ theo bóng, kém chính xác hơn (xem README, mục Mạng đo độ sâu)", mang.display());
+    }
+    let rieng = dl.join("rieng");
+    let ch = CauHinh {
+        k, d, mang: (!c.khong_mang && mang.exists()).then_some(mang), go_rieng: rieng.join("go_trong_moi.png"), go_san: dl.join("go_trong.png"),
+        tep_luoi: vec![rieng.join(format!("luoi_3d_cam{}.json", c.cam)), luoi_2d],
+    };
+    let hs = HoSo::doc(&c.ho_so.clone().unwrap_or_else(|| goc.join("ho_so/mac_dinh.json")))?;
+    let ten = match (&c.xem_ke, &c.tep) {
+        (Some(_), _) => format!("cam {} (xem ké)", c.cam),
+        (_, Some(_)) => "đoạn đã ghi".into(),
+        _ => format!("cam {}", c.cam),
+    };
+    let may = Arc::new(May::moi(ch));
+    let phat = Arc::new(phat::Phat::moi(hs, (!c.chia_se.is_empty()).then_some(&c.chia_se), ten, c.xem_ke.is_none() && c.tep.is_none(), may.ch.go_rieng.clone())?);
+    let mut nhat_ky = c.nhat_ky.as_ref().map(|t| std::fs::File::create(t).map(std::io::BufWriter::new).map_err(|e| format!("{}: {e}", t.display()))).transpose()?;
+    unsafe {
+        for s in [libc::SIGINT, libc::SIGTERM] {
+            libc::signal(s, bao_dung as extern "C" fn(i32) as libc::sighandler_t);
+        }
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    if c.cong > 0 {
+        web::Web::mo(may.clone(), phat.clone(), &c.dia_chi, c.cong)?;
+        println!("Xem ở http://{}:{}", if c.dia_chi == "0.0.0.0" { ten_may() } else { c.dia_chi.clone() }, c.cong);
+    }
+    if let Some(t) = &phat.tep {
+        println!("AI đọc input ở {t} (hồ sơ {})", c.ho_so.as_ref().map_or("ho_so/mac_dinh.json".into(), |p| p.display().to_string()));
+    }
+    println!("Dừng bằng Ctrl+C");
+    let (m, p) = (may.clone(), phat.clone());
+    let cong_bo = std::thread::Builder::new().name("cong-bo".into()).spawn(move || p.chay(&m)).map_err(|e| e.to_string())?;
+    let m = may.clone();
+    std::thread::spawn(move || {
+        // tín hiệu chỉ dựng được một lá cờ; ở đây chuyển nó cho các luồng. In tình trạng mỗi khi đổi
+        let mut truoc = String::new();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            if DUNG.load(Ordering::SeqCst) {
+                m.dung.store(true, Ordering::Relaxed);
+                return;
+            }
+            let x = m.moi_nhat();
+            let s = x.loi.clone().unwrap_or_else(|| x.trang_thai.clone());
+            if s != truoc && (x.loi.is_some() || x.trang_thai.starts_with("Đang mở") || x.trang_thai.starts_with("Đang tìm") || truoc.is_empty()) {
+                println!("{s}");
+                truoc = s;
+            }
         }
     });
+    let mut loi = None;
+    may.clone().chay(nguon, |x| {
+        if let Some(f) = &mut nhat_ky {
+            loi = writeln!(f, "{}", dong_nhat_ky(x)).err().or(loi.take());
+        }
+    });
+    may.dung.store(true, Ordering::Relaxed);
+    let _ = cong_bo.join();
+    match (nhat_ky.map(|mut f| f.flush()), loi) {
+        (Some(Err(e)), _) | (_, Some(e)) => Err(format!("Không ghi được nhật ký: {e}")),
+        _ => Ok(()),
+    }
+}
+
+/// Địa chỉ của máy trong mạng nhà, để in ra cho người dùng bấm.
+fn ten_may() -> String {
+    // chưa gửi gói nào đi: chỉ hỏi hệ điều hành xem sẽ ra bằng địa chỉ nào
+    std::net::UdpSocket::bind("0.0.0.0:0").and_then(|s| s.connect("192.0.2.1:9").and_then(|_| s.local_addr())).map_or("<ip-jetson>".into(), |a| a.ip().to_string())
+}
+
+fn main() {
+    if let Err(e) = chay() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 }

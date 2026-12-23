@@ -18,7 +18,7 @@ use tam_go::luoi::{bam, tim, tim_lai, Luoi, COT, HANG};
 use tam_go::mat_na::MatNa;
 use tam_go::meo::{KhuMeo, Lop, Meo};
 use tam_go::tach::{self, tai_nua, AnhYuv, Manh, Nguong};
-use tam_go::theo::{bong, Bong, ChuaRo, Khung, MauVat, SoVat, TinhTrang, ViTri};
+use tam_go::theo::{bong, Bong, ChuaRo, Khung, MauVat, SoVat, TinhTrang, VatXuat};
 
 /// Vật nhỏ nhất, tính bằng pixel ở nửa độ phân giải.
 const NHO_NHAT: usize = 30;
@@ -39,25 +39,10 @@ pub struct CauHinh {
 
 pub enum Lenh {
     TimLuoi,
+    /// Lấy mặt gỗ lúc này làm ảnh chuẩn (người dùng chịu trách nhiệm là gỗ đang trống)
     ChupGo,
-}
-
-/// Một vật lúc công bố.
-#[derive(Clone)]
-pub struct VatXuat {
-    pub so: u32,
-    /// Dáng trong hệ riêng của vật
-    pub hinh: HinhVat,
-    pub vt: ViTri,
-    pub v: [f64; 4],
-    pub tinh_trang: TinhTrang,
-    pub tu: f64,
-    pub thay: f64,
-    /// Bóng lệch mặt nạ (1 - IoU)
-    pub lech: f64,
-    /// Màu chính: Y, U, V
-    pub mau: [f32; 3],
-    pub so_goc: usize,
+    /// Bỏ ảnh tự chụp, dùng lại ảnh kèm sẵn
+    BoGo,
 }
 
 /// Tất cả những gì biết được ở một khung hình.
@@ -68,6 +53,8 @@ pub struct Xuat {
     pub luc: f64,
     pub xong: f64,
     pub trang_thai: String,
+    /// Thấy lưới và tấm gỗ đang đứng yên: các số đo dùng được
+    pub hop_le: bool,
     pub loi: Option<String>,
     pub fps: f64,
     pub canh: Option<Arc<Canh>>,
@@ -94,7 +81,7 @@ pub struct May {
     pub ch: CauHinh,
     chung: Mutex<Chung>,
     cv: Condvar,
-    lenh: Mutex<Vec<Lenh>>,
+    lenh: Mutex<Vec<(Lenh, SyncSender<Result<(), String>>)>>,
     /// Số người đang xem hình
     pub nguoi: AtomicUsize,
     pub dung: AtomicBool,
@@ -105,8 +92,11 @@ impl May {
         May { ch, chung: Mutex::default(), cv: Condvar::new(), lenh: Mutex::default(), nguoi: AtomicUsize::new(0), dung: AtomicBool::new(false) }
     }
 
-    pub fn ra_lenh(&self, l: Lenh) {
-        self.lenh.lock().unwrap().push(l);
+    /// Giao một lệnh cho luồng hình và chờ nó làm xong.
+    pub fn lam(&self, l: Lenh) -> Result<(), String> {
+        let (gui, nhan) = sync_channel(1);
+        self.lenh.lock().unwrap().push((l, gui));
+        nhan.recv_timeout(Duration::from_secs(6)).unwrap_or_else(|_| Err("Máy chưa nhận được hình nên chưa làm được".into()))
     }
 
     pub fn moi_nhat(&self) -> Arc<Xuat> {
@@ -427,14 +417,17 @@ impl<'a> Vong<'a> {
         let ca = KhuMeo::moi(&self.may.ch.k, &self.may.ch.d, 0, 0, RONG, CAO);
         let mut tron = AnhYuv::default();
         while !self.may.dung.load(Ordering::Relaxed) {
-            for l in std::mem::take(&mut *self.may.lenh.lock().unwrap()) {
-                match l {
+            let ds = std::mem::take(&mut *self.may.lenh.lock().unwrap());
+            for (l, tra) in ds {
+                let _ = tra.send(match l {
                     Lenh::TimLuoi => {
                         self.luoi = None;
                         self.bo_luoi(None);
+                        Ok(())
                     }
-                    Lenh::ChupGo => self.chup_go()?,
-                }
+                    Lenh::ChupGo => self.chup_go(),
+                    Lenh::BoGo => self.bo_go(),
+                });
             }
             let (mut luc, mut kho) = (0.0, false);
             let t0 = Instant::now();
@@ -599,9 +592,9 @@ impl<'a> Vong<'a> {
         let fps = if self.moc.len() > 1 { (self.moc.len() - 1) as f64 / (luc - self.moc[0]).max(1e-3) } else { 0.0 };
         let tay = self.ds.iter().zip(&self.loai).filter(|t| *t.1 == Loai::Ngoai).map(|t| t.0.vien[0].clone()).collect();
         let x = Xuat {
-            stt: self.stt, luc, xong: 0.0, trang_thai: tt.into(), loi: None, fps,
+            stt: self.stt, luc, xong: 0.0, trang_thai: tt.into(), hop_le: !self.go_dong && self.canh.is_some(), loi: None, fps,
             canh: self.canh.clone(),
-            vat: self.so.ds.iter().map(|v| VatXuat { so: v.so, hinh: v.hinh.clone(), vt: v.vt, v: v.v, tinh_trang: v.tinh_trang, tu: v.tu, thay: v.thay, lech: v.lech, mau: v.mau.giua, so_goc: v.goc.len() }).collect(),
+            vat: self.so.ds.iter().map(|v| v.xuat()).collect(),
             tay,
             chua_ro: self.chua_ro.iter().filter(|c| !c.dinh).map(|c| self.ds[c.manh as usize - 1].vien[0].clone()).collect(),
             ms: self.ms,
@@ -750,7 +743,10 @@ impl<'a> Vong<'a> {
 
     /// Lấy ảnh lúc này làm ảnh mặt gỗ trống. Chỗ ngoài tấm gỗ xoá đi, chỉ lưu ở máy này.
     fn chup_go(&mut self) -> Result<(), String> {
-        let Some(c) = self.canh.clone() else { return Ok(()) };
+        let c = self.canh.clone().ok_or("Chưa thấy lưới nên chưa chụp được")?;
+        if self.yen < 8 || self.loai.contains(&Loai::Ngoai) {
+            return Err("Trên tấm gỗ còn thứ đang động hoặc có tay. Chờ yên rồi bấm lại".into());
+        }
         let mut a = self.sach.clone();
         let hi = tam_go::hinh_hoc::nghich_dao(&c.luoi.h);
         for k in 0..a.w * a.h {
@@ -765,12 +761,32 @@ impl<'a> Vong<'a> {
         let g = GoTrong { anh: a, luoi: c.luoi };
         ghi_luoi(&t.with_extension("json"), &g.luoi).map_err(|e| e.to_string())?;
         g.ghi(t)?;
+        self.doi_go(g, &c);
+        Ok(())
+    }
+
+    fn bo_go(&mut self) -> Result<(), String> {
+        let t = &self.may.ch.go_rieng;
+        for t in [t.clone(), t.with_extension("json")] {
+            if t.exists() {
+                std::fs::remove_file(&t).map_err(|e| format!("Không xoá được {}: {e}", t.display()))?;
+            }
+        }
+        let g = GoTrong::doc_tot_nhat(&self.may.ch)?;
+        match self.canh.clone() {
+            Some(c) => self.doi_go(g, &c),
+            None => self.go = g,
+        }
+        Ok(())
+    }
+
+    /// Đổi ảnh chuẩn thì xem lại mọi vật từ đầu.
+    fn doi_go(&mut self, g: GoTrong, c: &Canh) {
         self.go = g;
         self.so = SoVat::default();
         let s = std::mem::take(&mut self.sach);
         self.dat(c.luoi, &s, bay_gio());
         self.sach = s;
-        Ok(())
     }
 }
 

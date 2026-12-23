@@ -31,7 +31,7 @@ hộp cỡ 1,9 x 1,9 x 0,9 cm, tai nghe trước thành trụ nằm dài 1,5 t�
 
 1. **Tách vật khỏi gỗ** (`rust/src/tach.rs`): so ảnh với ảnh tấm gỗ trống đã nắn về đúng góc nhìn. Dùng 4 dấu hiệu: lệch màu, ngả đỏ,
    sáng tối so với chung quanh, mất nét kẻ. Mép vật được kéo về đúng chỗ đổi màu, tới phần lẻ của pixel.
-2. **Ước lượng độ cao** (`trt/mang.cpp`, `do_cao.rs`): mạng Depth Anything V2 bản mét, cỡ 518 x 392, chạy TensorRT. Mạng hay sai
+2. **Ước lượng độ cao** (`cpp/mang.cpp`, `do_cao.rs`): mạng Depth Anything V2 bản mét, cỡ 518 x 392, chạy TensorRT. Mạng hay sai
    theo một hệ số chung nên phải chỉnh cho mặt gỗ nằm đúng Z = 0; độ cao chỉ dùng để chọn dáng, không tin từng con số.
 3. **Khớp khối** (`khop.rs`): thử 10 dáng (hộp, trụ, cầu, bầu dục, trụ nằm, nón cụt, vòm, cốc, vòng, nêm). Mỗi dáng được chỉnh tới khi
    bóng của nó trùng mặt nạ và mặt nhìn thấy khớp độ cao. Dáng lệch ít nhất thì nhận.

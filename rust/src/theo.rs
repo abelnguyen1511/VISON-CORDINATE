@@ -296,8 +296,32 @@ pub struct GocCu {
     pub cao: Option<Vec<f32>>,
 }
 
+/// Một vật lúc công bố ra ngoài.
+#[derive(Clone)]
+pub struct VatXuat {
+    pub so: u32,
+    /// Mỗi lần dựng ra một dáng là một số mới, không bao giờ trùng
+    pub ban: u32,
+    /// Dáng trong hệ riêng của vật
+    pub hinh: HinhVat,
+    pub vt: ViTri,
+    /// Vận tốc: ô/giây theo x, y, z và radian/giây quanh trục đứng
+    pub v: [f64; 4],
+    pub tinh_trang: TinhTrang,
+    /// Thấy lần đầu lúc nào, và lần đo gần nhất lúc nào (bị che thì đứng lại)
+    pub tu: f64,
+    pub do_luc: f64,
+    /// Bóng lệch mặt nạ (1 - IoU)
+    pub lech: f64,
+    /// Màu chính: Y, U, V
+    pub mau: [f32; 3],
+    /// Đã nhìn từ mấy góc
+    pub so_goc: usize,
+}
+
 pub struct Vat {
     pub so: u32,
+    ban: u32,
     /// Dáng, trong hệ riêng của vật
     pub hinh: HinhVat,
     pub vt: ViTri,
@@ -305,7 +329,9 @@ pub struct Vat {
     /// Vận tốc: ô/giây theo x, y, z và radian/giây quanh trục đứng
     pub v: [f64; 4],
     pub tu: f64,
+    /// Lần cuối còn dấu vết (kể cả khi bị che), và lần cuối đo được chỗ đứng
     pub thay: f64,
+    do_luc: f64,
     /// Lệch bóng lúc này, và lúc vừa dựng hình
     pub lech: f64,
     pub lech0: f64,
@@ -484,6 +510,7 @@ pub struct SoVat {
     pub ds: Vec<Vat>,
     da_mat: Vec<Vat>,
     ke: u32,
+    ban_ke: u32,
 }
 
 impl SoVat {
@@ -513,7 +540,7 @@ impl SoVat {
             let yen = (k.yen)(bao(dg, 8.0));
             if yen >= DU_YEN && self.ds[i].da_xet {
                 let v = &mut self.ds[i];
-                v.thay = k.luc;
+                (v.thay, v.do_luc) = (k.luc, k.luc);
                 v.v = [0.0; 4];
                 if v.tinh_trang == TinhTrang::Dong {
                     v.tinh_trang = TinhTrang::Yen;
@@ -621,6 +648,9 @@ impl SoVat {
     pub fn van_yen(&mut self, luc: f64) {
         for v in &mut self.ds {
             v.thay = luc;
+            if v.tinh_trang != TinhTrang::Che {
+                v.do_luc = luc;
+            }
         }
     }
 
@@ -633,6 +663,8 @@ impl SoVat {
 
     /// Nhận một hình vừa dựng xong ở hệ trục tấm gỗ. Trùng chỗ với vật đang có thì sửa dáng của vật đó, giống vật vừa mất thì trả lại số cũ.
     pub fn nhan_hinh(&mut self, h: HinhVat, g: GocNhin, mau: MauVat, luc: f64) -> u32 {
+        self.ban_ke += 1;
+        let ban = self.ban_ke;
         let (hinh, vt) = h.chuan();
         let lech0 = lech_bong(&hinh, &vt, &g.tt, &g.m);
         let thua = thua(&g.m, &bong(&hinh, &vt, &g.tt));
@@ -651,7 +683,8 @@ impl SoVat {
             (v.hinh, v.vt, v.mau, v.lech0, v.lech, v.thua) = (hinh, vt, mau, lech0, lech0, thua);
             (v.can_dung, v.xau, v.v, v.tinh_trang, v.da_xet) = (false, 0, [0.0; 4], TinhTrang::Yen, false);
             v.lich.clear();
-            v.thay = luc;
+            (v.thay, v.do_luc) = (luc, luc);
+            v.ban = ban;
             return v.so;
         }
         // giống một vật vừa bị lấy đi: cùng màu, thể tích xấp xỉ
@@ -664,7 +697,7 @@ impl SoVat {
                 self.ke
             }
         };
-        self.ds.push(Vat { so, hinh, vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, lech: lech0, lech0, mau, goc: vec![cu], can_dung: false, thua, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0 });
+        self.ds.push(Vat { so, ban, hinh, vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu], can_dung: false, thua, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0 });
         self.ds.sort_by_key(|v| v.so);
         so
     }
@@ -711,7 +744,7 @@ impl Vat {
         if d > 0.0 {
             moi.goc -= ((moi.goc - self.vt.goc) / d).round() * d;
         }
-        self.thay = luc;
+        (self.thay, self.do_luc) = (luc, luc);
         let (dx, dg, dz) = ((moi.x - self.vt.x).hypot(moi.y - self.vt.y), (moi.goc - self.vt.goc).abs(), (moi.z - self.vt.z).abs());
         let nhuc_nhich = dx > NHIEU.0 || dg > NHIEU.1 || dz > 0.15;
         if nhuc_nhich {
@@ -739,6 +772,10 @@ impl Vat {
         }
         self.tinh_trang = if self.vt.z > 0.3 { TinhTrang::Nhac } else if yen { TinhTrang::Yen } else { TinhTrang::Dong };
         self.vt.goc = gon_goc(self.vt.goc);
+    }
+
+    pub fn xuat(&self) -> VatXuat {
+        VatXuat { so: self.so, ban: self.ban, hinh: self.hinh.clone(), vt: self.vt, v: self.v, tinh_trang: self.tinh_trang, tu: self.tu, do_luc: self.do_luc, lech: self.lech, mau: self.mau.giua, so_goc: self.goc.len() }
     }
 
     /// Các khối ở chỗ đứng hiện tại (chưa kể độ cao z của vật).

@@ -1,0 +1,23 @@
+{
+  "ten": "mac_dinh",
+  "ghi_chu": "Gốc ở giữa tấm gỗ, x sang phải, y ra xa camera, z lên. Mét, quaternion w x y z (MuJoCo, Isaac Lab 2 trở về trước).",
+  "he_truc": {"goc": "giua", "dich": [0, 0, 0], "xoay_do": 0, "truc": ["x", "y", "z"], "don_vi_m": 1, "quat": "wxyz"},
+  "so_vat": 8,
+  "thu_tu": "giu_cho",
+  "tan_so": 100,
+  "du_doan": true,
+  "vec": {
+    "xep": "theo_vat",
+    "muc": [
+      {"lay": "mat_na"},
+      {"lay": "vi_tri", "chia": [0.1, 0.13, 0.1]},
+      {"lay": "goc_sc"},
+      {"lay": "kich_thuoc", "chia": 0.1},
+      {"lay": "van_toc", "chia": 0.2, "chan_sau": 5},
+      {"lay": "van_toc_goc", "chia": 3, "chan_sau": 5},
+      {"lay": "tuoi", "chan": [0, 1]}
+    ]
+  },
+  "ban_do": {"o": [96, 96], "buoc_mm": 3.125, "khoi_cao": 40},
+  "diem": {"so": 1024, "kieu": "nhin_thay"}
+}

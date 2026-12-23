@@ -1,0 +1,348 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vật 3D trên tấm gỗ</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: dark;
+  --nen: #0b0b0b; --the: #161616; --the-2: #202020; --chu: #efefef; --chu-2: #a3a3a3; --ke: rgba(255,255,255,.12);
+  --x: #ff7a6b; --y: #5cc8ff; --z: #9be27a; --cham: #c792ff; --tot: #53c556; --loi: #f0706f;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--nen); color: var(--chu); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+button, .nut a { font: inherit; color: inherit; cursor: pointer; background: var(--the-2); border: 1px solid var(--ke); border-radius: 7px; padding: 7px 13px; text-decoration: none; }
+button:hover:not(:disabled), .nut a:hover { background: #2c2c2c; }
+button:disabled { opacity: .5; cursor: default; }
+button[aria-pressed=true] { background: #efefef; color: #111; border-color: #efefef; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+[hidden] { display: none !important; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; padding: 13px 20px; }
+h1 { font-size: 17px; font-weight: 650; margin: 0; }
+#tt { color: var(--chu-2); font-size: 14px; display: flex; align-items: center; gap: 8px; min-width: 0; }
+#tt i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--chu-2); }
+#tt.tot i { background: var(--tot); } #tt.loi i { background: var(--loi); } #tt.loi { color: var(--loi); }
+.nut { display: flex; gap: 8px; flex-wrap: wrap; }
+header .nut { margin-left: auto; }
+main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 0 20px 24px; align-items: start; }
+@media (max-width: 980px) { main { grid-template-columns: minmax(0, 1fr); } header .nut { margin-left: 0; } }
+.canh { position: relative; background: #000; border-radius: 10px; overflow: hidden; line-height: 0; aspect-ratio: 1164 / 680; }
+#hinh { cursor: crosshair; }
+#hinh img { width: 100%; height: 100%; display: block; }
+#hinh svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#gl { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#gl:active { cursor: grabbing; }
+#nhan { position: absolute; inset: 0; pointer-events: none; overflow: hidden; line-height: 1.2; }
+#nhan span { position: absolute; left: 0; top: 0; font-weight: 650; font-size: 14px; text-shadow: 0 0 4px #000, 0 0 3px #000, 0 0 2px #000; white-space: nowrap; }
+.che-do { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; line-height: 1.5; }
+.che-do button { font-size: 13px; padding: 4px 10px; background: rgba(32,32,32,.85); }
+.che-do button[aria-pressed=true] { background: #efefef; }
+.the { background: var(--the); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+h2 { font-size: 14px; font-weight: 600; margin: 0 0 8px; color: var(--chu-2); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th { font-weight: 500; font-size: 13px; color: var(--chu-2); text-align: right; padding: 0 0 4px 10px; }
+td { text-align: right; padding: 7px 0 7px 10px; border-top: 1px solid var(--ke); }
+th:first-child, td:first-child, .chu { text-align: left; padding-left: 0; }
+td.chu, th.chu { padding-left: 18px; }
+td b { display: inline-grid; place-items: center; min-width: 26px; height: 26px; padding: 0 6px; border-radius: 13px; color: #111; font-size: 14px; }
+td.x, td.y, td.z { font-size: 23px; font-weight: 650; line-height: 1.2; }
+.x { color: var(--x); } .y { color: var(--y); } .z { color: var(--z); }
+td.chu { color: var(--chu-2); font-size: 13px; line-height: 1.35; } td.chu em { font-style: normal; color: var(--chu); }
+.trong { color: var(--chu-2); margin: 4px 0 2px; }
+.ghi { color: var(--chu-2); font-size: 13px; margin: 10px 0 0; }
+.ghi code { color: var(--chu); font-size: 12.5px; }
+#bao { padding: 0 20px 12px; color: var(--loi); }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 16px; margin: 0 0 12px; font-size: 14px; } dt { color: var(--chu-2); } dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+details { margin-top: 12px; border-top: 1px solid var(--ke); padding-top: 10px; } summary { cursor: pointer; font-size: 14px; }
+#vec { max-height: 340px; overflow: auto; margin-top: 8px; } #vec table { font-size: 13px; } #vec td { padding: 3px 0 3px 10px; } #vec td:first-child { padding-left: 0; }
+dialog { background: var(--the); color: var(--chu); border: 1px solid var(--ke); border-radius: 12px; padding: 20px; max-width: 460px; } dialog::backdrop { background: rgba(0,0,0,.6); }
+dialog p { margin: 0 0 16px; } dialog .nut { justify-content: flex-end; }
+svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-weight: 650; paint-order: stroke; stroke: rgba(0,0,0,.75); stroke-linejoin: round; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Vật 3D trên tấm gỗ</h1>
+  <span id="tt" role="status"><i></i><span>Đang nối</span></span>
+  <div class="nut">
+    <button id="tim" title="Máy tự theo khi tấm gỗ bị xê dịch. Chỉ bấm khi thấy lưới vẽ trên hình lệch với lưới thật">Tìm lại lưới</button>
+    <button id="chup" title="Khi mặt gỗ thật đã khác ảnh chuẩn (vết bẩn, vết xước mới) làm máy báo nhầm">Chụp gỗ trống</button>
+    <button id="bo" hidden>Bỏ ảnh gỗ tự chụp</button>
+  </div>
+</header>
+<div id="bao" role="alert" hidden></div>
+<main>
+  <div class="canh" id="hinh"><img id="anh" alt="Hình camera nhìn tấm gỗ"><svg id="phu" aria-hidden="true"></svg></div>
+  <div class="canh" id="ba"><canvas id="gl" aria-label="Cảnh 3D dựng lại từ camera. Kéo để xoay, lăn chuột để phóng to"></canvas><div id="nhan"></div>
+    <div class="che-do" role="group" aria-label="Kiểu hiện">
+      <button data-kieu="mat" aria-pressed="true">Khối</button><button data-kieu="khoi_3d" aria-pressed="false">Ô 3D</button><button data-kieu="diem" aria-pressed="false">Điểm</button>
+    </div>
+  </div>
+  <section class="the">
+    <h2>Vật trên tấm gỗ</h2>
+    <div id="ds"></div>
+    <p class="ghi">Đơn vị: ô (1 ô = 1 cm). X, Y là tâm vật, Z là chiều cao. Bấm vào hình camera để đọc toạ độ một điểm trên mặt gỗ.</p>
+  </section>
+  <section class="the">
+    <h2>Input cho AI</h2>
+    <dl id="ai"></dl>
+    <div class="nut"><a href="/api/quan_sat" target="_blank">Số lúc này (JSON)</a><a href="/api/dac_ta" target="_blank">Mô tả các mảng</a><a href="/api/canh.xml" download="canh.xml">Cảnh cho MuJoCo</a></div>
+    <details id="ct"><summary>Vector phẳng</summary><div id="vec"></div></details>
+  </section>
+</main>
+<dialog id="hoi"><p id="hoi_chu"></p><form method="dialog" class="nut"><button value="">Thôi</button><button value="co" id="hoi_co"></button></form></dialog>
+<script>
+const $ = i => document.getElementById(i);
+const MAU = ['#ffd54a', '#7fb4ff', '#ff9d6b', '#8fdc6e', '#e08cff', '#ff7fa8', '#53d3c4', '#d9c39a'], mau = so => MAU[(so - 1) % MAU.length];
+const DANG = {hop: 'Hộp', tru: 'Trụ', cau: 'Cầu', bau_duc: 'Bầu dục', tru_nam: 'Trụ nằm', non: 'Nón cụt', vom: 'Vòm', coc: 'Cốc', vong: 'Vòng', nem: 'Nêm', ghep: 'Nhiều khối'};
+let S = null, diem = null, khoa = '';
+const so = (v, n = 1) => v.toFixed(n).replace('.', ',').replace(/^-(0(,0*)?)$/, '$1');
+const chieu = (H, x, y) => { const w = H[2][0]*x + H[2][1]*y + H[2][2]; return [(H[0][0]*x + H[0][1]*y + H[0][2]) / w, (H[1][0]*x + H[1][1]*y + H[1][2]) / w]; };
+function nghich(m) {
+  const [a,b,c] = m[0], [d,e,f] = m[1], [g,h,i] = m[2], t = a*(e*i-f*h) - b*(d*i-f*g) + c*(d*h-e*g);
+  return [[(e*i-f*h)/t,(c*h-b*i)/t,(b*f-c*e)/t],[(f*g-d*i)/t,(a*i-c*g)/t,(c*d-a*f)/t],[(d*h-e*g)/t,(b*g-a*h)/t,(a*e-b*d)/t]];
+}
+// điểm 3D trên tấm gỗ -> điểm ảnh
+const chieu3 = (x, y, z) => { const {K, R, t} = S, c = [0, 1, 2].map(i => R[i][0]*x + R[i][1]*y + R[i][2]*z + t[i]); return [K[0][0]*c[0]/c[2] + K[0][2], K[1][1]*c[1]/c[2] + K[1][2]]; };
+
+// ---- hình của từng dáng, tải một lần
+const hinh = new Map();
+function layHinh(ban) {
+  if (!hinh.has(ban)) {
+    hinh.set(ban, null);
+    fetch('/api/hinh/' + ban).then(r => r.ok ? r.json() : Promise.reject()).then(h => { hinh.set(ban, h); hien(); }).catch(() => hinh.delete(ban));
+  }
+  return hinh.get(ban);
+}
+const dat = ([x, y, z, g], p, i) => { const c = Math.cos(g), s = Math.sin(g); return [x + p[i]*c - p[i+1]*s, y + p[i]*s + p[i+1]*c, z + p[i+2]]; };
+
+// ---- vẽ đè lên hình camera
+const duong = (p, mau, day, them = '') => `<path d="M${p.map(q => q.map(v => v.toFixed(1)).join(' ')).join('L')}" fill="none" stroke="${mau}" stroke-width="${day}" ${them}/>`;
+const chu = (p, t, mau, co) => `<text x="${p[0].toFixed(1)}" y="${p[1].toFixed(1)}" fill="${mau}" font-size="${co}" stroke-width="${co/5}" text-anchor="middle" dominant-baseline="central">${t}</text>`;
+function ve() {
+  const {cot, hang, vat, H, anh} = S, P = (x, y) => chieu(H, x, y), c = anh[0] * Math.max(1 / 58, 9.5 / $('hinh').clientWidth); let s = '';
+  for (let i = 0; i <= cot; i++) s += duong([P(i, 0), P(i, hang)], `rgba(255,255,255,${i % 5 ? .14 : .36})`, i % 5 ? .7 : 1.1);
+  for (let j = 0; j <= hang; j++) s += duong([P(0, j), P(cot, j)], `rgba(255,255,255,${j % 5 ? .14 : .36})`, j % 5 ? .7 : 1.1);
+  s += duong([P(0, 0), P(cot, 0)], 'var(--x)', c/6) + duong([P(0, 0), P(0, hang)], 'var(--y)', c/6);
+  for (let i = 5; i <= cot; i += 5) s += chu(P(i, -.9), i, 'var(--x)', c);
+  for (let j = 5; j <= hang; j += 5) s += chu(P(-.8, j), j, 'var(--y)', c);
+  // tên trục nằm quá đầu trục một đoạn tính bằng pixel, để phía xa (ô rất nhỏ) không đè lên số
+  const dau = (a, b) => { const d = Math.hypot(b[0] - a[0], b[1] - a[1]); return [b[0] + (b[0] - a[0]) / d * c * 1.2, b[1] + (b[1] - a[1]) / d * c * 1.2]; };
+  s += chu(P(-.7, -.9), '0', '#fff', c) + chu(dau(P(0, 0), P(cot, 0)), 'X', 'var(--x)', c * 1.3) + chu(dau(P(0, 0), P(0, hang)), 'Y', 'var(--y)', c * 1.3);
+  for (const t of S.tay) s += `<path d="M${t.map(q => q.join(' ')).join('L')}Z" fill="rgba(255,255,255,.1)" stroke="rgba(255,255,255,.6)" stroke-width="${c/9}" stroke-dasharray="${c/2} ${c/3}"/>`;
+  for (const v of vat) {
+    const h = layHinh(v.ban), m = mau(v.so); let tren = 1e9;
+    if (h) for (const d of h.day) {
+      const p = []; for (let i = 0; i < d.length; i += 3) { const q = chieu3(...dat(v.dat, d, i)); p.push(q); tren = Math.min(tren, q[1]); }
+      s += duong(p, m, c/9);
+    }
+    const q = P(v.x, v.y);
+    s += chu([q[0], Math.max(Math.min(q[1] - c * 1.3, tren - c), c)], `${v.so}: (${so(v.x)}; ${so(v.y)})`, m, c * 1.15);
+  }
+  if (diem) { const p = P(...diem); s += `<circle cx="${p[0]}" cy="${p[1]}" r="${c/4}" fill="var(--cham)" stroke="#000" stroke-width="${c/14}"/>` + chu([p[0], p[1] - c * 1.3], `+: (${so(diem[0])}; ${so(diem[1])})`, 'var(--cham)', c * 1.15); }
+  return s;
+}
+
+// ---- cảnh 3D
+const ba = (() => {
+  const cv = $('gl'), gl = cv.getContext('webgl2', {antialias: true});
+  if (!gl) { cv.replaceWith(Object.assign(document.createElement('p'), {className: 'trong', textContent: 'Trình duyệt này không vẽ được 3D (cần WebGL 2).', style: 'padding:16px;line-height:1.5'})); return {ve() {}, kieu() {}}; }
+  const nen = (loai, ma) => { const s = gl.createShader(loai); gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + ma); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw gl.getShaderInfoLog(s); return s; };
+  const ct = gl.createProgram();
+  gl.attachShader(ct, nen(gl.VERTEX_SHADER, `
+    layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in vec3 m;
+    uniform mat4 V; uniform vec4 D; uniform float C; out vec3 N, W, M;
+    void main() { float c = cos(D.w), s = sin(D.w); W = vec3(c*p.x - s*p.y, s*p.x + c*p.y, p.z) + D.xyz; N = vec3(c*n.x - s*n.y, s*n.x + c*n.y, n.z); M = m; gl_Position = V * vec4(W, 1.); gl_PointSize = C / gl_Position.w; }`));
+  gl.attachShader(ct, nen(gl.FRAGMENT_SHADER, `
+    in vec3 N, W, M; uniform vec3 mau; uniform int loai; uniform vec2 go; out vec4 ra;
+    float ke(vec2 q, float day) { vec2 g = abs(fract(q - .5) - .5) / max(fwidth(q), 1e-5); return 1. - clamp(min(g.x, g.y) - day, 0., 1.); }
+    void main() {
+      if (loai == 1) {
+        bool trong = all(greaterThan(W.xy, vec2(-.02))) && all(lessThan(W.xy, go + .02));
+        float k = trong ? max(.35 * ke(W.xy, .2), .8 * ke(W.xy / 5., .5)) : 0.;
+        vec3 c = mix(vec3(.55, .44, .32), vec3(.2, .15, .1), k);
+        vec2 f = fwidth(W.xy) * 1.8;
+        if (abs(W.y) < f.y && W.x > 0. && W.x < go.x) c = vec3(1., .48, .42);
+        if (abs(W.x) < f.x && W.y > 0. && W.y < go.y) c = vec3(.36, .78, 1.);
+        ra = vec4(gl_FrontFacing ? c : c * .35, 1.); return;
+      }
+      if (loai == 2) { ra = vec4(mau, 1.); return; }
+      vec3 c = loai == 3 ? M : mau;
+      ra = vec4(c * (.38 + .62 * max(dot(normalize(N), normalize(vec3(-.35, -.55, .9))), 0.)), 1.);
+    }`));
+  gl.linkProgram(ct); gl.useProgram(ct);
+  const u = Object.fromEntries(['V', 'D', 'C', 'mau', 'loai', 'go'].map(t => [t, gl.getUniformLocation(ct, t)]));
+  const vb = (d, i, vao) => { gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i, 3, gl.FLOAT, false, 0, 0); };
+  const khay = (...ds) => { const a = gl.createVertexArray(); gl.bindVertexArray(a); ds.forEach((d, i) => d && vb(new Float32Array(d), i)); return a; };
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.POLYGON_OFFSET_FILL);
+  const mat = new Map(); let go = null, day = null, goc = [-.42, .66, 43], tam = [9.5, 12, .5], cho = false, kieu = 'mat';
+  function lay(ban, h) {
+    if (!mat.has(ban)) {
+      const a = khay(h.dinh, h.phap); const e = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, e); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(h.mat), gl.STATIC_DRAW);
+      const d = []; for (const p of h.day) for (let i = 0; i + 3 < p.length; i += 3) d.push(p[i], p[i+1], p[i+2], p[i+3], p[i+4], p[i+5]);
+      mat.set(ban, {a, n: h.mat.length, d: khay(d), nd: d.length / 3});
+    }
+    return mat.get(ban);
+  }
+  // ma trận nhìn: xoay quanh `tam`, phép chiếu phối cảnh
+  function nhin(w, h) {
+    const [a, b, r] = goc, ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b);
+    const x = [ca, sa, 0], z = [sa*cb, -ca*cb, sb], y = [z[1]*x[2]-z[2]*x[1], z[2]*x[0]-z[0]*x[2], z[0]*x[1]-z[1]*x[0]], mat = tam.map((t, i) => t + r * z[i]);
+    const f = 1 / Math.tan(.35), n = .5, k = 300, t = v => -(v[0]*mat[0] + v[1]*mat[1] + v[2]*mat[2]), hs = Math.min(1, w / h / 1.4);
+    const A = [f*hs*h/w, f*hs, (k+n)/(n-k), 2*k*n/(n-k)], tz = t(z);
+    return [A[0]*x[0], A[1]*y[0], A[2]*z[0], -z[0], A[0]*x[1], A[1]*y[1], A[2]*z[1], -z[1], A[0]*x[2], A[1]*y[2], A[2]*z[2], -z[2], A[0]*t(x), A[1]*t(y), A[2]*tz + A[3], -tz];
+  }
+  const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16) / 255);
+  function ve() {
+    cho = false;
+    const w = cv.clientWidth, h = cv.clientHeight, d = Math.min(devicePixelRatio || 1, 2);
+    if (cv.width !== Math.round(w*d) || cv.height !== Math.round(h*d)) { cv.width = Math.round(w*d); cv.height = Math.round(h*d); }
+    gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(.07, .07, .08, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const nh = []; if (!S || !S.H) { $('nhan').innerHTML = ''; return; }
+    const V = nhin(w, h), {cot, hang} = S;
+    gl.uniformMatrix4fv(u.V, false, V); gl.uniform2f(u.go, cot, hang); gl.uniform1f(u.C, 9 * h * d / 60);
+    if (!go) go = khay([-.7,-.7,0, cot+.7,-.7,0, cot+.7,hang+.7,0, -.7,-.7,0, cot+.7,hang+.7,0, -.7,hang+.7,0], null, null);
+    gl.polygonOffset(2, 2); gl.uniform4f(u.D, 0, 0, 0, 0); gl.uniform1i(u.loai, 1); gl.bindVertexArray(go); gl.drawArrays(gl.TRIANGLES, 0, 6); gl.polygonOffset(1, 1);
+    const cham = (x, y, z) => { const q = [0, 1, 2, 3].map(i => V[i]*x + V[4+i]*y + V[8+i]*z + V[12+i]); return q[3] > 0 ? [(q[0]/q[3]*.5+.5)*w, (.5-q[1]/q[3]*.5)*h] : null; };
+    const ghi = (p, t, m) => p && nh.push(`<span style="transform:translate(${p[0].toFixed(1)}px,${p[1].toFixed(1)}px) translate(-50%,-50%);color:${m}">${t}</span>`);
+    for (let i = 5; i <= cot; i += 5) ghi(cham(i, -1.4, 0), i, 'var(--x)'); for (let j = 5; j <= hang; j += 5) ghi(cham(-1.4, j, 0), j, 'var(--y)');
+    ghi(cham(cot + 1.6, -.2, 0), 'X', 'var(--x)'); ghi(cham(-.2, hang + 1.6, 0), 'Y', 'var(--y)');
+    for (const v of S.vat) {
+      const g = layHinh(v.ban);
+      if (g) {
+        const m = lay(v.ban, g); gl.uniform4f(u.D, ...v.dat);
+        if (kieu === 'mat') { gl.uniform1i(u.loai, 0); gl.uniform3f(u.mau, ...v.mau.map(c => Math.pow(c / 255, .9))); gl.bindVertexArray(m.a); gl.drawElements(gl.TRIANGLES, m.n, gl.UNSIGNED_INT, 0); }
+        gl.uniform1i(u.loai, 2); gl.uniform3f(u.mau, ...rgb(mau(v.so))); gl.bindVertexArray(m.d); gl.drawArrays(gl.LINES, 0, m.nd);
+      }
+      ghi(cham(v.x, v.y, v.z + v.cao + 1.3), v.so, mau(v.so));
+    }
+    if (kieu !== 'mat' && day) { gl.uniform4f(u.D, 0, 0, 0, 0); gl.uniform1i(u.loai, 3); gl.bindVertexArray(day.a); gl.drawArrays(kieu === 'diem' ? gl.POINTS : gl.TRIANGLES, 0, day.n); }
+    $('nhan').innerHTML = nh.join('');
+    for (const [b, m] of mat) if (!S.vat.some(v => v.ban === b)) { gl.deleteVertexArray(m.a); gl.deleteVertexArray(m.d); mat.delete(b); hinh.delete(b); }
+  }
+  const goi = () => { if (!cho) { cho = true; requestAnimationFrame(ve); } };
+  // Ô 3D và đám mây điểm: đúng những số AI nhận được, đổi từ hệ trục của AI về tấm gỗ để vẽ
+  let dt = null, khoaDay = '', dang = false;
+  async function taiDay() {
+    if (kieu === 'mat' || !S || !S.H || dang) return;
+    const k = kieu + JSON.stringify(S.vat.map(v => [v.ban, v.dat])); if (k === khoaDay) return;
+    dang = true;
+    try {
+      dt = dt || await (await fetch('/api/dac_ta')).json();
+      const [q, b] = await Promise.all([fetch('/api/quan_sat').then(r => r.json()), fetch('/api/quan_sat.bin?nhom=day').then(r => r.arrayBuffer())]);
+      const mang = t => { const m = dt.nhom[1].mang.find(m => m.ten === t); return m && [new ({'<f4': Float32Array, '|u1': Uint8Array, '<i4': Int32Array, '<f8': Float64Array}[m.kieu])(b, m.tu, m.hinh.reduce((a, c) => a * c, 1)), m.hinh]; };
+      const T = q.go_tu_the, dv = q.go_co[0] / S.cot, ve = p => [0, 1, 2].map(j => [0, 1, 2].reduce((a, i) => a + T[i][j] * (p[i] - T[i][3]), 0) / dv), huong = p => [0, 1, 2].map(j => [0, 1, 2].reduce((a, i) => a + T[i][j] * p[i], 0));
+      const mauCho = s => rgb(mau(q.so[s - 1] || 1)), P = [], N = [], M = [];
+      const A = mang(kieu);
+      if (!A) throw 'Hồ sơ đang dùng không có mảng này';
+      if (kieu === 'diem') {
+        const [so_] = mang('diem_so'), [ph] = mang('diem_phap');
+        for (let i = 0; i < so_.length; i++) if (so_[i]) { P.push(...ve(A[0].subarray(3*i, 3*i+3))); N.push(...huong(ph.subarray(3*i, 3*i+3))); M.push(...mauCho(so_[i])); }
+      } else {
+        const [K, [nz, ny, nx]] = A, [g] = mang('ban_do_goc'), dung = [0, 1, 2].findIndex(i => Math.abs(T[i][2]) > .5), ng = [0, 1, 2].filter(i => i !== dung);
+        const o = (i, j) => { const p = [T[0][3], T[1][3], T[2][3]]; p[ng[0]] = g[0] + i * g[2]; p[ng[1]] = g[1] + j * g[2]; return ve(p); };
+        const O = o(-.5, -.5), a = o(.5, -.5).map((v, i) => v - O[i]), c = o(-.5, .5).map((v, i) => v - O[i]), z = [0, 0, g[2] / dv];
+        const tai = (i, j, l) => i >= 0 && j >= 0 && l >= 0 && i < nx && j < ny && l < nz ? K[(l * ny + j) * nx + i] : 0;
+        const mat6 = [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1]], truc = [a, c, z];
+        for (let l = 0; l < nz; l++) for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+          const s = K[(l * ny + j) * nx + i]; if (!s) continue; const m = mauCho(s);
+          for (const d of mat6) {
+            if (tai(i + d[0], j + d[1], l + d[2]) === s) continue;
+            const t = d.findIndex(v => v), [e, f] = [0, 1, 2].filter(v => v !== t), q0 = [i, j, l]; if (d[t] > 0) q0[t]++;
+            const g4 = [[0,0],[1,0],[1,1],[0,1]].map(([x, y]) => { const q = [...q0]; q[e] += x; q[f] += y; return [0, 1, 2].map(k => O[k] + truc.reduce((r, v, n) => r + v[k] * q[n], 0)); });
+            const n = [0, 1, 2].map(k => truc[t][k] * d[t] / g[2] * dv);
+            for (const v of [0, 1, 2, 0, 2, 3]) { P.push(...g4[v]); N.push(...n); M.push(...m); }
+          }
+        }
+      }
+      if (day) gl.deleteVertexArray(day.a);
+      day = {a: khay(P, N, M), n: P.length / 3}; khoaDay = k; baoLoi('');
+    } catch (e) { baoLoi(String(e)); khoaDay = k; }
+    dang = false; goi();
+  }
+  let keo = null;
+  cv.onpointerdown = e => { keo = [e.clientX, e.clientY, e.button || e.shiftKey]; cv.setPointerCapture(e.pointerId); };
+  cv.onpointerup = () => { keo = null; };
+  cv.onpointermove = e => {
+    if (!keo) return; const dx = e.clientX - keo[0], dy = e.clientY - keo[1]; keo = [e.clientX, e.clientY, keo[2]];
+    if (keo[2]) { const s = goc[2] * .75 / cv.clientHeight, c = Math.cos(goc[0]), n = Math.sin(goc[0]); tam[0] -= (c * dx - n * -dy) * s; tam[1] -= (n * dx + c * -dy) * s; }
+    else { goc[0] -= dx * .008; goc[1] = Math.min(1.55, Math.max(.05, goc[1] + dy * .008)); }
+    goi();
+  };
+  cv.oncontextmenu = e => e.preventDefault();
+  cv.addEventListener('wheel', e => { e.preventDefault(); goc[2] = Math.min(120, Math.max(8, goc[2] * Math.exp(e.deltaY * .001))); goi(); }, {passive: false});
+  cv.ondblclick = () => { goc = [-.42, .66, 43]; tam = [9.5, 12, .5]; goi(); };
+  new ResizeObserver(goi).observe(cv);
+  return {ve() { goi(); taiDay(); }, kieu(k) { kieu = k; khoaDay = ''; if (day) { gl.deleteVertexArray(day.a); day = null; } goi(); taiDay(); }};
+})();
+document.querySelectorAll('[data-kieu]').forEach(b => b.onclick = () => { document.querySelectorAll('[data-kieu]').forEach(c => c.setAttribute('aria-pressed', c === b)); ba.kieu(b.dataset.kieu); });
+
+// ---- bảng số
+function bang() {
+  const ds = S.vat.map(v => `<tr><td><b style="background:${mau(v.so)}">${v.so}</b></td><td class="x">${so(v.x)}</td><td class="y">${so(v.y)}</td><td class="z">${so(v.cao)}</td><td class="chu"><em>${DANG[v.dang] || v.dang}</em> ${v.dang === 'cau' ? `rộng ${so(v.rong)}` : `${so(v.rong)} × ${so(v.sau)}`}${['tru', 'cau', 'coc', 'vong', 'non'].includes(v.dang) ? '' : `, xoay ${so(v.goc_do, 0)}°`}<br>${v.tinh_trang}${v.z > .3 ? `, cách gỗ ${so(v.z)}` : ''}${v.so_goc > 1 ? `, đã nhìn từ ${v.so_goc} góc` : ''}</td></tr>`);
+  if (diem) ds.push(`<tr><td><b style="background:var(--cham)">+</b></td><td class="x">${so(diem[0])}</td><td class="y">${so(diem[1])}</td><td class="z">0,0</td><td class="chu">điểm bấm trên mặt gỗ</td></tr>`);
+  return ds.length ? `<table><tr><th>Vật</th><th class="x">X</th><th class="y">Y</th><th class="z">Z</th><th class="chu">Hình</th></tr>${ds.join('')}</table>` : '<p class="trong">Chưa có vật nào. Đặt một vật lên lưới.</p>';
+}
+function hien() {
+  if (!S) return;
+  const t = $('tt'); t.className = S.loi ? 'loi' : S.H ? 'tot' : ''; t.lastChild.textContent = S.loi || `${S.trang_thai} · ${S.cam} · ${so(S.fps, 0)} hình/giây${S.tre_ms === null ? '' : ` · trễ ${so(S.tre_ms, 0)} ms`}`;
+  $('bo').hidden = !S.go_tu_chup;
+  if (S.H) { $('hinh').style.aspectRatio = $('ba').style.aspectRatio = `${S.anh[0]} / ${S.anh[1]}`; $('phu').setAttribute('viewBox', `0 0 ${S.anh[0]} ${S.anh[1]}`); $('phu').innerHTML = ve(); } else $('phu').innerHTML = '';
+  const m = S.H ? bang() : '<p class="trong">Chưa có toạ độ vì chưa thấy lưới.</p>'; if (m !== khoa) $('ds').innerHTML = khoa = m;
+  ba.ve();
+}
+const baoLoi = t => { $('bao').textContent = t; $('bao').hidden = !t; };
+let luong = null;
+function noi() {
+  luong = new EventSource('/api/dong');
+  luong.onmessage = e => { S = JSON.parse(e.data); hien(); };
+  luong.onerror = () => { S = {...(S || {vat: [], tay: []}), loi: 'Mất kết nối với máy'}; hien(); luong.close(); setTimeout(noi, 1500); };
+}
+async function lenh(nut, ten, cho) {
+  const cu = nut.textContent; nut.disabled = true; nut.textContent = cho; baoLoi('');
+  try {
+    const r = await (await fetch('/api/lenh', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lenh: ten})})).json();
+    if (!r.ok) throw r.loi;
+  } catch (e) { baoLoi(String(e)); }
+  nut.disabled = false; nut.textContent = cu;
+}
+const hoi = (chu, co) => new Promise(ok => { $('hoi_chu').textContent = chu; $('hoi_co').textContent = co; const d = $('hoi'); d.returnValue = ''; d.onclose = () => ok(d.returnValue === 'co'); d.showModal(); });
+$('tim').onclick = e => lenh(e.currentTarget, 'tim_luoi', 'Đang tìm…');
+$('chup').onclick = async e => {
+  const n = S ? S.vat.length : 0, nut = e.currentTarget;
+  if (await hoi(`Cất hết đồ khỏi tấm gỗ trước khi chụp.${n ? ` Máy đang thấy ${n} vật.` : ''} Thứ gì còn trên gỗ lúc này sẽ bị coi là mặt gỗ và không hiện ra nữa.`, 'Gỗ đang trống, chụp')) lenh(nut, 'chup_go', 'Đang chụp…');
+};
+$('bo').onclick = async e => { const nut = e.currentTarget; if (await hoi('Bỏ ảnh gỗ trống tự chụp và dùng lại ảnh kèm sẵn?', 'Bỏ ảnh')) lenh(nut, 'bo_go', 'Đang đổi…'); };
+$('hinh').onclick = e => {
+  if (!S || !S.H) return;
+  const r = $('anh').getBoundingClientRect(), g = chieu(nghich(S.H), (e.clientX - r.left) / r.width * S.anh[0], (e.clientY - r.top) / r.height * S.anh[1]);
+  diem = g[0] > -1.5 && g[0] < S.cot + 1.5 && g[1] > -2.5 && g[1] < S.hang + 1 ? g : null; hien();
+};
+$('anh').onerror = () => setTimeout(() => $('anh').src = '/luong?' + Date.now(), 1500);
+
+// ---- input cho AI
+let D = null;
+async function ai() {
+  try {
+    if (!D) {
+      D = await (await fetch('/api/dac_ta')).json();
+      const h = D.ho_so, n = D.nhom.flatMap(g => g.mang), dong = (a, b) => { const t = document.createElement('dt'), d = document.createElement('dd'); t.textContent = a; d.textContent = b; $('ai').append(t, d); };
+      $('ai').textContent = '';
+      dong('Hồ sơ', h.ten + (h.ghi_chu ? ': ' + h.ghi_chu : '')); dong('Bộ nhớ chung', D.bo_nho_chung || 'không dùng');
+      dong('Gồm', n.filter(m => ['vec', 'ban_do_cao', 'khoi_3d', 'diem'].includes(m.ten) || m.ten.startsWith('sau_')).map(m => `${m.ten} [${m.hinh.join(' × ')}]`).join(', ') + ` và ${n.length} mảng tất cả`);
+      const dai = n.find(m => m.ten === 'vec').hinh[0]; $('ct').hidden = !dai; $('ct').firstChild.textContent = `Vector phẳng: ${dai} số`;
+    }
+    if ($('ct').open) {
+      const q = await (await fetch('/api/quan_sat')).json(), v = q.vec, o = [];
+      for (const m of D.vec) { if (m.vat !== null && !q.mat_na[m.vat]) continue; o.push(`<tr><td>${m.tu}${m.den - m.tu > 1 ? '–' + (m.den - 1) : ''}</td><td class="chu">${m.lay}${m.vat !== null ? ` · vật ${q.so[m.vat]}` : ''}</td><td>${v.slice(m.tu, m.den).map(x => so(x, 3)).join('&ensp;')}</td></tr>`); }
+      $('vec').innerHTML = `<table><tr><th>Số thứ</th><th class="chu">Là gì</th><th>Giá trị</th></tr>${o.join('')}</table><p class="ghi">Chỗ trống không hiện ở đây.</p>`;
+    }
+  } catch { D = null; }
+  setTimeout(ai, $('ct').open ? 250 : 2000);
+}
+$('anh').src = '/luong'; noi(); ai();
+</script>
+</body>
+</html>

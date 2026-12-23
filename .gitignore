@@ -16,3 +16,6 @@ du_lieu/rieng/
 # Tạm
 /tam/
 *.log
+
+# Engine TensorRT chỉ chạy đúng trên máy đã dựng ra nó, lại nặng 50 MB
+*.engine
