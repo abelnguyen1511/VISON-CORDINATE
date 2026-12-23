@@ -195,6 +195,72 @@ impl Nguon for XemKe {
     }
 }
 
+/// Tệp mo_ta.json: (rộng, cao), số khung mỗi giây, và lưới với thông số camera nếu hình đã khử méo.
+fn doc_mo_ta(t: &Path) -> Result<((usize, usize), f64, Option<DaThang>), String> {
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(t).map_err(|e| format!("{}: {e}", t.display()))?).map_err(|e| format!("{}: {e}", t.display()))?;
+    let so = |k: &str| j[k].as_u64().filter(|v| (16..=8192).contains(v) && v % 2 == 0).map(|v| v as usize).ok_or(format!("{}: \"{k}\" phải là số chẵn từ 16 đến 8192", t.display()));
+    let thang = m3(&j["H"]).zip(m3(&j["K"])).map(|(h, k)| DaThang { h, k, cot: j["cot"].as_i64().unwrap_or(19) as i32, hang: j["hang"].as_i64().unwrap_or(26) as i32 });
+    Ok(((so("rong")?, so("cao")?), j["fps"].as_f64().filter(|f| *f > 0.0).unwrap_or(30.0), thang))
+}
+
+/// Khung mới nhất vừa tới qua ống, và đã hết hình chưa.
+type HopThu = std::sync::Arc<(std::sync::Mutex<(Option<(f64, Vec<u8>)>, bool)>, std::sync::Condvar)>;
+
+/// Nhận hình từ chương trình khác (bộ mô phỏng, trình phát) qua đầu vào chuẩn. Mỗi khung: f64 giờ chụp (CLOCK_MONOTONIC; 0 là ngay lúc nhận) rồi tới
+/// ảnh NV12 đúng cỡ ghi trong `mo_ta.json`. Như camera thật: xử lý không kịp thì chỉ giữ khung mới nhất.
+pub struct TuOng {
+    mo_ta: std::path::PathBuf,
+    hop: Option<HopThu>,
+    co: (usize, usize),
+}
+
+impl TuOng {
+    pub fn moi(mo_ta: &Path) -> TuOng {
+        TuOng { mo_ta: mo_ta.into(), hop: None, co: (0, 0) }
+    }
+}
+
+impl Nguon for TuOng {
+    fn mo(&mut self) -> Result<Option<DaThang>, String> {
+        let (co, _, thang) = doc_mo_ta(&self.mo_ta)?;
+        self.co = co;
+        if self.hop.is_none() {
+            let hop = HopThu::default();
+            self.hop = Some(hop.clone());
+            std::thread::Builder::new().name("ong".into()).spawn(move || {
+                let mut vao = std::io::stdin().lock();
+                let (mut gio, mut dem) = ([0u8; 8], vec![0u8; co.0 * co.1 * 3 / 2]);
+                while vao.read_exact(&mut gio).and_then(|_| vao.read_exact(&mut dem)).is_ok() {
+                    let t = f64::from_le_bytes(gio);
+                    let mut k = hop.0.lock().unwrap();
+                    // đổi chỗ với khung cũ chưa ai lấy, khỏi phải xin bộ nhớ mới
+                    let cu = k.0.replace((if t > 0.0 { t } else { bay_gio() }, std::mem::take(&mut dem)));
+                    dem = cu.map_or_else(|| vec![0; co.0 * co.1 * 3 / 2], |c| c.1);
+                    hop.1.notify_one();
+                }
+                hop.0.lock().unwrap().1 = true;
+                hop.1.notify_one();
+            }).map_err(|e| e.to_string())?;
+        }
+        Ok(thang)
+    }
+
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        let h = self.hop.as_ref().ok_or("chưa mở")?;
+        let (mut k, het) = h.1.wait_timeout_while(h.0.lock().unwrap(), std::time::Duration::from_secs(3), |k| k.0.is_none() && !k.1).unwrap();
+        if het.timed_out() {
+            return Err("chưa có hình nào tới qua ống".into());
+        }
+        let Some((luc, d)) = k.0.take() else { return Ok(false) };
+        drop(k);
+        let (w, h) = self.co;
+        f(Lop { d: &d, w, h, buoc: w }, Lop { d: &d[w * h..], w: w / 2, h: h / 2, buoc: w }, luc);
+        Ok(true)
+    }
+
+    fn dong(&mut self) {}
+}
+
 /// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo.
 /// Như camera thật: máy xử lý không kịp thì những khung đã trôi qua bị bỏ.
 pub struct Tep {
@@ -217,14 +283,12 @@ impl Tep {
 
 impl Nguon for Tep {
     fn mo(&mut self) -> Result<Option<DaThang>, String> {
-        let t = self.thu_muc.join("mo_ta.json");
-        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(&t).map_err(|e| format!("{}: {e}", t.display()))?).map_err(|e| e.to_string())?;
-        self.co = (j["rong"].as_u64().ok_or("mo_ta.json thiếu rong")? as usize, j["cao"].as_u64().ok_or("mo_ta.json thiếu cao")? as usize);
-        self.fps = j["fps"].as_f64().filter(|f| *f > 0.0).unwrap_or(30.0);
+        let (co, fps, thang) = doc_mo_ta(&self.thu_muc.join("mo_ta.json"))?;
+        (self.co, self.fps) = (co, fps);
         let t = self.thu_muc.join("hinh.nv12");
         self.tep = Some(std::fs::File::open(&t).map_err(|e| format!("{}: {e}", t.display()))?);
         self.dem = vec![0; self.co.0 * self.co.1 * 3 / 2];
-        Ok(m3(&j["H"]).zip(m3(&j["K"])).map(|(h, k)| DaThang { h, k, cot: j["cot"].as_i64().unwrap_or(19) as i32, hang: j["hang"].as_i64().unwrap_or(26) as i32 }))
+        Ok(thang)
     }
 
     fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {

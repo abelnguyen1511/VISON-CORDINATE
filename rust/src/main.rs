@@ -26,6 +26,7 @@ Nguồn hình (mặc định là camera CSI):
     --fps <số>            số hình mỗi giây (mặc định 30)
     --xem-ke [địa chỉ]    xem ké hình của chương trình 2D đang chạy (mặc định http://127.0.0.1:8092), không giành camera
     --tep <thư mục>       phát lại đoạn đã ghi; thêm --lap để phát đi phát lại
+    --ong <mo_ta.json>    nhận hình qua đầu vào chuẩn từ chương trình khác, như bộ mô phỏng (xem thu_nghiem/vong_kin.py)
 
 Đầu ra:
     --cong <số>           cổng web (mặc định 8093, 0 là không mở web)
@@ -56,6 +57,7 @@ struct Chon {
     fps: i32,
     xem_ke: Option<String>,
     tep: Option<PathBuf>,
+    ong: Option<PathBuf>,
     lap: bool,
     cong: u16,
     dia_chi: String,
@@ -71,7 +73,7 @@ struct Chon {
 
 fn doc_lenh() -> Result<Chon, String> {
     let mut c = Chon {
-        cam: 1, fps: 30, xem_ke: None, tep: None, lap: false, cong: 8093, dia_chi: "0.0.0.0".into(), ho_so: None, chia_se: "tam_go".into(), nhat_ky: None, mang: None,
+        cam: 1, fps: 30, xem_ke: None, tep: None, ong: None, lap: false, cong: 8093, dia_chi: "0.0.0.0".into(), ho_so: None, chia_se: "tam_go".into(), nhat_ky: None, mang: None,
         khong_mang: false, thu_muc: None, ghi: None, so_khung: 300,
     };
     let mut a = std::env::args().skip(1).peekable();
@@ -83,6 +85,7 @@ fn doc_lenh() -> Result<Chon, String> {
             "--fps" => c.fps = so(sau()?)?.clamp(1, 60) as i32,
             "--xem-ke" => c.xem_ke = Some(a.next_if(|v| !v.starts_with("--")).unwrap_or("http://127.0.0.1:8092".into()).trim_end_matches('/').into()),
             "--tep" => c.tep = Some(sau()?.into()),
+            "--ong" => c.ong = Some(sau()?.into()),
             "--lap" => c.lap = true,
             "--cong" => c.cong = u16::try_from(so(sau()?)?).map_err(|_| "--cong từ 0 đến 65535")?,
             "--dia-chi" => c.dia_chi = sau()?,
@@ -138,10 +141,15 @@ fn chay() -> Result<(), String> {
     let luoi_2d = dl.join(format!("luoi_cam{}.json", c.cam));
     // phát lại thì đợi một chút cho mạng đo độ sâu nạp xong
     let bat_dau = cam::bay_gio() + 2.5;
-    let mut nguon: Box<dyn cam::Nguon> = match (&c.xem_ke, &c.tep) {
-        (Some(u), _) => Box::new(cam::XemKe::moi(u.clone(), luoi_2d.clone(), k)),
-        (_, Some(t)) => Box::new(cam::Tep::moi(t, bat_dau, c.lap)),
-        _ => Box::new(cam::CamCsi::moi(c.cam, c.fps)),
+    // (nguồn hình, tên để hiện trên trang web, giờ chụp là giờ thật của máy này nên tính được độ trễ)
+    let (mut nguon, ten, gio_that): (Box<dyn cam::Nguon>, String, bool) = if let Some(u) = &c.xem_ke {
+        (Box::new(cam::XemKe::moi(u.clone(), luoi_2d.clone(), k)), format!("cam {} (xem ké)", c.cam), false)
+    } else if let Some(t) = &c.tep {
+        (Box::new(cam::Tep::moi(t, bat_dau, c.lap)), "đoạn đã ghi".into(), false)
+    } else if let Some(t) = &c.ong {
+        (Box::new(cam::TuOng::moi(t)), "chương trình khác gửi tới".into(), true)
+    } else {
+        (Box::new(cam::CamCsi::moi(c.cam, c.fps)), format!("cam {}", c.cam), true)
     };
     if let Some(t) = &c.ghi {
         return cam::ghi(nguon.as_mut(), t, c.so_khung);
@@ -156,13 +164,8 @@ fn chay() -> Result<(), String> {
         tep_luoi: vec![rieng.join(format!("luoi_3d_cam{}.json", c.cam)), luoi_2d],
     };
     let hs = HoSo::doc(&c.ho_so.clone().unwrap_or_else(|| goc.join("ho_so/mac_dinh.json")))?;
-    let ten = match (&c.xem_ke, &c.tep) {
-        (Some(_), _) => format!("cam {} (xem ké)", c.cam),
-        (_, Some(_)) => "đoạn đã ghi".into(),
-        _ => format!("cam {}", c.cam),
-    };
     let may = Arc::new(May::moi(ch));
-    let phat = Arc::new(phat::Phat::moi(hs, (!c.chia_se.is_empty()).then_some(&c.chia_se), ten, c.xem_ke.is_none() && c.tep.is_none(), may.ch.go_rieng.clone())?);
+    let phat = Arc::new(phat::Phat::moi(hs, (!c.chia_se.is_empty()).then_some(&c.chia_se), ten, gio_that, may.ch.go_rieng.clone())?);
     // nhật ký ghi ở luồng riêng: ổ đĩa có đứng thì hình vẫn chạy
     let mut nhat_ky = None;
     if let Some(t) = &c.nhat_ky {

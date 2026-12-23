@@ -4,6 +4,7 @@
 """
 import ctypes as C
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -27,7 +28,7 @@ class Den(C.Structure):
     _fields_ = [("huong", f3), ("deu", C.c_float), ("rong", C.c_float), ("manh", C.c_float)]
 
 
-_so = C.CDLL(str(GOC / "rust" / "target" / "release" / "libtam_go.so"))
+_so = C.CDLL(os.environ.get("TAM_GO_SO") or str(GOC / "rust" / "target" / "release" / "libtam_go.so"))
 _p = lambda a: a.ctypes.data_as(C.c_void_p)  # noqa: E731
 HOP, TRU, CAU, NON, VANH, NHONG, BAU = range(7)
 CONG, TRUDI, MUOT = range(3)

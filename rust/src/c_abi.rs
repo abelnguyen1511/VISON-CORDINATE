@@ -133,7 +133,7 @@ pub unsafe extern "C" fn ta_tim(y: *const u8, uv: *const u8, yc: *const u8, uvc:
     let anh = |y, uv| AnhYuv { w, h, y: doc(y, w * h).to_vec(), uv: doc(uv, w * h / 2).to_vec() };
     let c = Chuan::moi(anh(yc, uvc), doc(vung, w * h / 4).to_vec());
     let a = anh(y, uv);
-    let n = if nguong.is_null() { Nguong::default() } else { let n = doc(nguong, 5); Nguong { mau: n[0], do_: n[1], sang: n[2], toi: n[3], net: n[4] } };
+    let n = if nguong.is_null() { Nguong::default() } else { let n = doc(nguong, 6); Nguong { mau: n[0], do_: n[1], sang: n[2], toi: n[3], net: n[4], con: n[5] } };
     let t = std::time::Instant::now();
     let (ds, _) = tach::tim(&a, &c, &n, nho as usize, |_| None);
     *ms = t.elapsed().as_secs_f64() * 1e3;
@@ -154,7 +154,7 @@ pub unsafe extern "C" fn ta_dac_trung(y: *const u8, uv: *const u8, yc: *const u8
     let anh = |y, uv| AnhYuv { w, h, y: doc(y, w * h).to_vec(), uv: doc(uv, w * h / 2).to_vec() };
     let c = Chuan::moi(anh(yc, uvc), doc(vung, w * h / 4).to_vec());
     let d = tach::dac_trung(&anh(y, uv), &c);
-    let (m, s) = tach::tho(&d, &c, &Nguong::default(), |_| None);
+    let (m, s, _) = tach::tho(&d, &c, &Nguong::default(), |_| None);
     let n = w * h / 4;
     let ra = ghi(ra, 6 * n);
     ra.fill(0.0);
