@@ -20,6 +20,10 @@ DOI_XUNG = {"hop_cao": 180, "hop_thap": 180, "lap_phuong": 90, "lon": 0, "nap_ch
 
 def chay(ten, them=()):
     nk = PHIM / ten / "nhat_ky.jsonl"
+    # đọc trước cả phim vào bộ nhớ đệm: ổ đĩa của máy này thỉnh thoảng đứng 30 giây, đừng để lẫn vào phép đo
+    with open(PHIM / ten / "hinh.nv12", "rb", buffering=0) as f:
+        while f.read(1 << 24):
+            pass
     subprocess.run([str(MAY), "--tep", str(PHIM / ten), "--nhat-ky", str(nk), "--cong", "0", "--chia-se", "", *them], check=True, stdout=subprocess.DEVNULL)
 
 

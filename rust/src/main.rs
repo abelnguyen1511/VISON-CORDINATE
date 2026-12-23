@@ -162,9 +162,15 @@ fn chay() -> Result<(), String> {
     };
     let may = Arc::new(May::moi(ch));
     let phat = Arc::new(phat::Phat::moi(hs, (!c.chia_se.is_empty()).then_some(&c.chia_se), ten, c.xem_ke.is_none() && c.tep.is_none(), may.ch.go_rieng.clone())?);
-    let mut nhat_ky = c.nhat_ky.as_ref().map(|t| std::fs::File::create(t).map(std::io::BufWriter::new).map_err(|e| format!("{}: {e}", t.display()))).transpose()?;
-    if let (Some(f), Some(_)) = (&mut nhat_ky, &c.tep) {
-        writeln!(f, "{}", serde_json::json!({"bat_dau": bat_dau})).map_err(|e| e.to_string())?;
+    // nhật ký ghi ở luồng riêng: ổ đĩa có đứng thì hình vẫn chạy
+    let mut nhat_ky = None;
+    if let Some(t) = &c.nhat_ky {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| format!("{}: {e}", t.display()))?);
+        if c.tep.is_some() {
+            writeln!(f, "{}", serde_json::json!({"bat_dau": bat_dau})).map_err(|e| e.to_string())?;
+        }
+        let (gui, nhan) = std::sync::mpsc::channel::<Arc<Xuat>>();
+        nhat_ky = Some((gui, std::thread::spawn(move || nhan.iter().try_for_each(|x| writeln!(f, "{}", dong_nhat_ky(&x))).and_then(|_| f.flush()))));
     }
     unsafe {
         for s in [libc::SIGINT, libc::SIGTERM] {
@@ -200,16 +206,18 @@ fn chay() -> Result<(), String> {
             }
         }
     });
-    let mut loi = None;
     may.clone().chay(nguon, |x| {
-        if let Some(f) = &mut nhat_ky {
-            loi = writeln!(f, "{}", dong_nhat_ky(x)).err().or(loi.take());
+        if let Some((g, _)) = &nhat_ky {
+            let _ = g.send(x.clone());
         }
     });
     may.dung.store(true, Ordering::Relaxed);
     let _ = cong_bo.join();
-    match (nhat_ky.map(|mut f| f.flush()), loi) {
-        (Some(Err(e)), _) | (_, Some(e)) => Err(format!("Không ghi được nhật ký: {e}")),
+    match nhat_ky.map(|(g, l)| {
+        drop(g);
+        l.join()
+    }) {
+        Some(Ok(Err(e))) => Err(format!("Không ghi được nhật ký: {e}")),
         _ => Ok(()),
     }
 }

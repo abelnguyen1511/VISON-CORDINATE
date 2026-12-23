@@ -17,6 +17,7 @@ use tam_go::khop::{CaiDat, GocNhin};
 use tam_go::luoi::{bam, con_do, tim, tim_lai, Con, Luoi, COT, HANG};
 use tam_go::mat_na::MatNa;
 use tam_go::meo::{KhuMeo, Lop, Meo};
+use tam_go::quanh_go::{QuanhGo, CHUA_BIET, CO_VAT, NEN};
 use tam_go::tach::{self, tai_nua, AnhYuv, DacTrung, Manh, Nguong};
 use tam_go::theo::{bong, Bong, ChuaRo, GocCu, Khung, MauVat, SoVat, TinhTrang, VatXuat};
 
@@ -44,6 +45,15 @@ pub enum Lenh {
     /// Bỏ ảnh tự chụp, dùng lại ảnh kèm sẵn
     BoGo,
 }
+
+/// Việc luồng hình phải tự làm. Đọc ghi tệp thì để luồng ra lệnh làm: ổ đĩa mà đứng thì hình vẫn chạy.
+enum Bao {
+    TimLuoi,
+    XinGo,
+    DoiGo(GoTrong),
+}
+
+type TraLoi = Result<Option<GoTrong>, String>;
 
 /// Tất cả những gì biết được ở một khung hình.
 #[derive(Clone, Default)]
@@ -81,7 +91,7 @@ pub struct May {
     pub ch: CauHinh,
     chung: Mutex<Chung>,
     cv: Condvar,
-    lenh: Mutex<Vec<(Lenh, SyncSender<Result<(), String>>)>>,
+    lenh: Mutex<Vec<(Bao, SyncSender<TraLoi>)>>,
     /// Số người đang xem hình
     pub nguoi: AtomicUsize,
     pub dung: AtomicBool,
@@ -92,8 +102,31 @@ impl May {
         May { ch, chung: Mutex::default(), cv: Condvar::new(), lenh: Mutex::default(), nguoi: AtomicUsize::new(0), dung: AtomicBool::new(false) }
     }
 
-    /// Giao một lệnh cho luồng hình và chờ nó làm xong.
+    /// Làm một lệnh của người dùng, xong mới trả về.
     pub fn lam(&self, l: Lenh) -> Result<(), String> {
+        match l {
+            Lenh::TimLuoi => self.bao(Bao::TimLuoi).map(|_| ()),
+            Lenh::ChupGo => {
+                let g = self.bao(Bao::XinGo)?.ok_or("Chưa chụp được")?;
+                let t = &self.ch.go_rieng;
+                ghi_luoi(&t.with_extension("json"), &g.luoi).map_err(|e| e.to_string())?;
+                g.ghi(t)?;
+                self.bao(Bao::DoiGo(g)).map(|_| ())
+            }
+            Lenh::BoGo => {
+                let t = &self.ch.go_rieng;
+                for t in [t.clone(), t.with_extension("json")] {
+                    if t.exists() {
+                        std::fs::remove_file(&t).map_err(|e| format!("Không xoá được {}: {e}", t.display()))?;
+                    }
+                }
+                self.bao(Bao::DoiGo(GoTrong::doc_tot_nhat(&self.ch)?)).map(|_| ())
+            }
+        }
+    }
+
+    /// Giao một việc cho luồng hình và chờ nó làm xong.
+    fn bao(&self, l: Bao) -> TraLoi {
         let (gui, nhan) = sync_channel(1);
         self.lenh.lock().unwrap().push((l, gui));
         nhan.recv_timeout(Duration::from_secs(6)).unwrap_or_else(|_| Err("Máy chưa nhận được hình nên chưa làm được".into()))
@@ -110,7 +143,7 @@ impl May {
     }
 
     /// Chạy tới khi hết hình (tệp ghi sẵn) hoặc bị bảo dừng. Lỗi thì báo lên màn hình rồi thử lại sau 2 giây. moi_khung được gọi sau mỗi khung hình.
-    pub fn chay(self: &Arc<May>, mut nguon: Box<dyn Nguon>, mut moi_khung: impl FnMut(&Xuat)) {
+    pub fn chay(self: &Arc<May>, mut nguon: Box<dyn Nguon>, mut moi_khung: impl FnMut(&Arc<Xuat>)) {
         let (gui, nhan_viec) = sync_channel::<Viec>(1);
         let (tra, nhan_kq) = sync_channel::<KetQua>(64);
         let m = self.clone();
@@ -197,6 +230,8 @@ struct CanDung {
     dinh: bool,
     /// Có thể là tay: chỉ nhận khi khớp hẳn một khối đơn
     nghi: bool,
+    /// Nó đang chạy: lúc dựng xong thì đã ở chỗ khác
+    chay: bool,
     /// Dựng lại vật đã có
     so: Option<u32>,
     /// Các góc nhìn cũ của vật đó
@@ -210,10 +245,15 @@ struct Viec {
     can: Vec<CanDung>,
     /// Bóng các vật đã biết
     biet: Vec<(u32, Bong)>,
+    /// Ngoài tấm gỗ chỗ nào là cảnh nền (xem `quanh_go`)
+    quanh: Vec<u8>,
 }
 
 struct Dung {
     khung: [i32; 4],
+    /// Dựng lại vật số mấy
+    so: Option<u32>,
+    chay: bool,
     kq: Vec<(GocNhin, HinhVat, MauVat)>,
 }
 
@@ -258,8 +298,23 @@ fn dung(v: &Viec, mang: &mut Option<Mang>, tra: &SyncSender<KetQua>) -> bool {
     let t0 = Instant::now();
     let sau = |vat: &dyn Fn(f64, f64) -> bool| q.as_ref().and_then(|(q, qw, qh)| Sau::moi(q, *qw, *qh, c.khung_sau, c.tt, c.luoi.cot as f64, c.luoi.hang as f64, vat));
     let (ds, _) = tach::tim(&v.anh, &c.chuan, &Nguong::default(), NHO_NHAT, |m| {
-        let s = sau(&|u, v| tai_nua(m, hw, hh, u, v))?;
-        Some((0..hw * hh).map(|k| if c.chuan.vung[k] > 0 { 0.0 } else { s.tren_go((k % hw) as f64 * 2.0 + 0.5, (k / hw) as f64 * 2.0 + 0.5, 0.7) as f32 }).collect())
+        // phần thò ra ngoài tấm gỗ: đã nhớ cảnh nền thì so với nền, chỗ chưa biết mới dựa vào độ sâu
+        let s = sau(&|u, v| tai_nua(m, hw, hh, u, v));
+        if s.is_none() && !v.quanh.contains(&CO_VAT) {
+            return None;
+        }
+        Some((0..hw * hh).map(|k| {
+            let q = v.quanh.get(k).copied().unwrap_or(CHUA_BIET);
+            if c.chuan.vung[k] > 0 || q == NEN {
+                return 0.0;
+            }
+            let z = s.as_ref().map(|s| s.tren_go((k % hw) as f64 * 2.0 + 0.5, (k / hw) as f64 * 2.0 + 0.5, if q == CO_VAT { 3.0 } else { 0.7 }) as f32);
+            match z {
+                Some(z) if q == CO_VAT && z > -0.9 => z.max(1.0),
+                Some(z) => z,
+                None => (q == CO_VAT) as u8 as f32,
+            }
+        }).collect())
     });
     let mut nhan = vec![0u8; w * h];
     ve_nhan(&ds, w, h, &mut nhan);
@@ -332,7 +387,7 @@ fn dung(v: &Viec, mang: &mut Option<Mang>, tra: &SyncSender<KetQua>) -> bool {
     use rayon::prelude::*;
     let gui = |vat| tra.send(KetQua { stt: v.stt, canh: c.clone(), vat, ms_sau, ms_dung: t0.elapsed().as_secs_f64() * 1e3, co_sau: q.is_some() }).is_ok();
     v.can.par_iter().for_each(|y| {
-        gui(Some(Dung { khung: y.khung, kq: mot(y) }));
+        gui(Some(Dung { khung: y.khung, so: y.so, chay: y.chay, kq: mot(y) }));
     });
     gui(None)
 }
@@ -366,6 +421,7 @@ struct Vong<'a> {
     /// Lưới trên trọn khung hình đã khử méo
     luoi: Option<Luoi>,
     loc: Loc,
+    quanh: QuanhGo,
     tho: AnhYuv,
     sach: AnhYuv,
     nhan: Vec<u8>,
@@ -392,14 +448,17 @@ struct Vong<'a> {
     khong_thay: u32,
     /// Chưa thấy lưới: còn chừng này khung nữa mới tìm lại
     cho_tim: u32,
+    /// Có vật lạ từ lúc nào, và lần gần nhất dựng một vật đang chạy
+    la_tu: f64,
+    la_dung: f64,
 }
 
 impl<'a> Vong<'a> {
     fn moi(may: &'a Arc<May>, go: GoTrong, gui: &'a SyncSender<Viec>, nhan_kq: &'a Receiver<KetQua>) -> Vong<'a> {
         Vong {
-            may, go, gui, nhan_kq, k: may.ch.k, khu: None, canh: None, canh_cu: None, luoi: may.ch.tep_luoi.iter().find_map(|t| doc_luoi(t)), loc: Loc::default(),
+            may, go, gui, nhan_kq, k: may.ch.k, khu: None, canh: None, canh_cu: None, luoi: may.ch.tep_luoi.iter().find_map(|t| doc_luoi(t)), loc: Loc::default(), quanh: QuanhGo::default(),
             tho: AnhYuv::default(), sach: AnhYuv::default(), nhan: vec![], ds: vec![], loai: vec![], so: SoVat::default(), chua_ro: vec![], da_thu: vec![], dang_dung: false,
-            stt: 0, moc: VecDeque::new(), ms: [0.0; KHAU.len()], co_sau: may.ch.mang.is_some(), xet_lai: false, yen: 0, yen_go: 0, go_dong: false, xem_luc: 0.0, nghi: None, khong_thay: 0, cho_tim: 0,
+            stt: 0, moc: VecDeque::new(), ms: [0.0; KHAU.len()], co_sau: may.ch.mang.is_some(), xet_lai: false, yen: 0, yen_go: 0, go_dong: false, xem_luc: 0.0, nghi: None, khong_thay: 0, cho_tim: 0, la_tu: 0.0, la_dung: 0.0,
         }
     }
 
@@ -411,7 +470,7 @@ impl<'a> Vong<'a> {
         self.may.cong_bo(Xuat { stt: self.stt, luc: bay_gio(), trang_thai: trang_thai.into(), co_sau: self.co_sau, ..Default::default() }, None);
     }
 
-    fn chay(&mut self, nguon: &mut dyn Nguon, moi_khung: &mut impl FnMut(&Xuat)) -> Result<(), String> {
+    fn chay(&mut self, nguon: &mut dyn Nguon, moi_khung: &mut impl FnMut(&Arc<Xuat>)) -> Result<(), String> {
         self.stt += 1;
         self.bao("Đang mở camera");
         let mut thang = nguon.mo()?;
@@ -429,13 +488,16 @@ impl<'a> Vong<'a> {
             let ds = std::mem::take(&mut *self.may.lenh.lock().unwrap());
             for (l, tra) in ds {
                 let _ = tra.send(match l {
-                    Lenh::TimLuoi => {
+                    Bao::TimLuoi => {
                         self.luoi = None;
                         self.bo_luoi(None);
-                        Ok(())
+                        Ok(None)
                     }
-                    Lenh::ChupGo => self.chup_go(),
-                    Lenh::BoGo => self.bo_go(),
+                    Bao::XinGo => self.chup_go().map(Some),
+                    Bao::DoiGo(g) => {
+                        self.doi_go(g);
+                        Ok(None)
+                    }
                 });
             }
             let (mut luc, mut kho) = (0.0, false);
@@ -459,6 +521,10 @@ impl<'a> Vong<'a> {
             }
             let ms = (t0.elapsed().as_secs_f64() - cho) * 1e3;
             self.do_ms(0, ms);
+            // khựng lâu bất thường thì nói rõ ở khâu nào, khỏi phải đoán
+            if t0.elapsed().as_secs_f64() > 1.5 {
+                eprintln!("Khung {}: chờ và lấy hình mất {:.1} giây", self.stt + 1, t0.elapsed().as_secs_f64());
+            }
             self.stt += 1;
             if kho {
                 // chương trình kia vừa cắt lại khung hình khác
@@ -501,8 +567,12 @@ impl<'a> Vong<'a> {
                     continue;
                 }
             }
+            let t0 = Instant::now();
             let x = self.khung(luc);
             moi_khung(&x);
+            if t0.elapsed().as_secs_f64() > 0.7 {
+                eprintln!("Khung {}: tính mất {:.1} giây", self.stt, t0.elapsed().as_secs_f64());
+            }
         }
         Ok(())
     }
@@ -522,7 +592,8 @@ impl<'a> Vong<'a> {
     fn dat_tron(&mut self, tron: &AnhYuv, luc: f64) -> bool {
         let k = self.may.ch.k;
         let Some(l) = tim_luoi(tron, &k, self.luoi.as_ref()) else { return false };
-        let _ = ghi_luoi(&self.may.ch.tep_luoi[0], &l);
+        let t = self.may.ch.tep_luoi[0].clone();
+        std::thread::spawn(move || ghi_luoi(&t, &l));
         self.luoi = Some(l);
         let [x0, y0, w, h] = khung_cat(&l, RONG, CAO);
         let doi = |m: &M3| nhan(&[1.0, 0.0, -(x0 as f64), 0.0, 1.0, -(y0 as f64), 0.0, 0.0, 1.0], m);
@@ -539,6 +610,7 @@ impl<'a> Vong<'a> {
             self.so.doi_the(&c.tu(&cu), luc);
         }
         self.canh = Some(c);
+        self.quanh.quen();
         self.da_thu.clear();
         (self.go_dong, self.yen, self.nghi, self.xem_luc) = (false, 0, None, luc);
         true
@@ -559,8 +631,8 @@ impl<'a> Vong<'a> {
         self.nhan_ket_qua(&canh, luc);
         if self.go_dong {
             self.dung_lai(luc);
-        } else if self.yen < 12 || self.stt % 15 == 0 || std::mem::take(&mut self.xet_lai) {
-            // không có gì động suốt 12 khung thì kết quả vẫn y nguyên, thỉnh thoảng mới tính lại
+        } else if self.yen < 12 || self.stt % 15 == 0 || std::mem::take(&mut self.xet_lai) || !self.so.yen_ca() {
+            // trên gỗ không có gì động suốt 12 khung thì kết quả vẫn y nguyên, thỉnh thoảng mới tính lại
             let t = Instant::now();
             let dt;
             (self.ds, dt) = tach::tim(&self.sach, &canh.chuan, &Nguong::default(), NHO_NHAT, |_| None);
@@ -579,14 +651,20 @@ impl<'a> Vong<'a> {
                     self.dung_lai(luc);
                 }
             }
+            let biet: Bong = self.so.ds.iter().flat_map(|v| bong(&v.hinh, &v.vt, &canh.tt)).collect();
+            if !self.go_dong {
+                let vat: Vec<_> = self.so.ds.iter().flat_map(|v| bong(&v.hinh, &v.vt, &canh.tt).into_iter().map(|d| (d, v.tinh_trang == TinhTrang::Yen))).collect();
+                self.quanh.cap_nhat(&self.sach, &canh.chuan.vung, &self.loc, &vat);
+            }
             self.loai = self.ds.iter().map(|m| canh.xep(m)).collect();
-            self.loai = (0..self.ds.len()).map(|s| self.xep_lai(s, &canh, &dt)).collect();
+            let vao = if self.ds.iter().any(|m| m.cham_mep) { self.quanh.tho_vao(&biet) } else { vec![] };
+            self.loai = (0..self.ds.len()).map(|s| self.xep_lai(s, &canh, &dt, &biet, &vao)).collect();
             let ngoai: Vec<bool> = self.loai.iter().map(|l| *l != Loai::Vat).collect();
             self.do_ms(2, t.elapsed().as_secs_f64() * 1e3);
             if !self.go_dong {
                 let t = Instant::now();
                 let (loc, sach) = (&self.loc, &self.sach);
-                self.chua_ro = self.so.cap_nhat(&Khung { ds: &self.ds, nhan: &self.nhan, anh: sach, vung: &canh.chuan.vung, ngoai: &ngoai, tt: &canh.tt, luc, yen: &|k| yen_quanh(loc, sach, &k, 0) });
+                self.chua_ro = self.so.cap_nhat(&Khung { go: (canh.luoi.cot as f64, canh.luoi.hang as f64), ds: &self.ds, nhan: &self.nhan, anh: sach, vung: &canh.chuan.vung, quanh: &self.quanh.tt, ngoai: &ngoai, tt: &canh.tt, luc, yen: &|k| yen_quanh(loc, sach, &k, 0) });
                 self.do_ms(3, t.elapsed().as_secs_f64() * 1e3);
             }
         } else {
@@ -654,21 +732,31 @@ impl<'a> Vong<'a> {
         (dong, dong as f64 / tong.max(1) as f64, tl[3])
     }
 
-    /// Mảng chạm mép gỗ thì xem phần không thuộc vật nào đã biết: chẳng còn gì thì cả mảng là vật; màu da và chạm mép thì có tay trong đó.
-    fn xep_lai(&self, s: usize, c: &Canh, d: &DacTrung) -> Loai {
+    /// Mảng chạm mép gỗ thì xem phần không thuộc vật nào đã biết: chẳng còn gì thì cả mảng là vật; nối liền với thứ thò từ ngoài khung hình vào (`vao`),
+    /// hoặc màu da và chạm mép, thì có tay trong đó.
+    fn xep_lai(&self, s: usize, c: &Canh, d: &DacTrung, bong_biet: &Bong, vao: &[u8]) -> Loai {
         let (m, cu) = (&self.ds[s], self.loai[s]);
-        if !m.cham_mep || cu == Loai::Ria || self.so.ds.is_empty() {
+        if !m.cham_mep || cu == Loai::Ria {
             return cu;
+        }
+        let (w4, h4) = (c.w as i32 / 4, c.h as i32 / 4);
+        let tay = !vao.is_empty() && m.vien[0].iter().filter(|p| {
+            let (x, y) = ((p.0 as i32 + 2) / 4, (p.1 as i32 + 2) / 4);
+            (0..25).any(|k| {
+                let (x, y) = (x + k % 5 - 2, y + k / 5 - 2);
+                x >= 0 && y >= 0 && x < w4 && y < h4 && vao[(y * w4 + x) as usize] > 0
+            })
+        }).count() >= 4;
+        if bong_biet.is_empty() {
+            return if tay { Loai::Ngoai } else { cu };
         }
         // làm ở nửa độ phân giải
         let v = &m.khung;
         let (w, h, hw) = (v.x1 - v.x0, v.y1 - v.y0, c.w / 2);
         let mut biet = vec![0u8; w * h];
-        for v2 in &self.so.ds {
-            for q in bong(&v2.hinh, &v2.vt, &c.tt) {
-                let q: Vec<(f64, f64)> = q.iter().map(|p| ((p.0 - 0.5) * 0.5, (p.1 - 0.5) * 0.5)).collect();
-                to_da_giac(&[q], w, h, v.x0 as i32, v.y0 as i32, |j, a, b| biet[j * w + a..j * w + b].fill(1));
-            }
+        for q in bong_biet {
+            let q: Vec<(f64, f64)> = q.iter().map(|p| ((p.0 - 0.5) * 0.5, (p.1 - 0.5) * 0.5)).collect();
+            to_da_giac(&[q], w, h, v.x0 as i32, v.y0 as i32, |j, a, b| biet[j * w + a..j * w + b].fill(1));
         }
         let biet = no(&biet, w, h, 3, 3);
         let la: Vec<u8> = (0..w * h).map(|k| (biet[k] == 0 && self.nhan[2 * (v.y0 + k / w) * c.w + 2 * (v.x0 + k % w)] == s as u8 + 1) as u8).collect();
@@ -687,7 +775,7 @@ impl<'a> Vong<'a> {
             let ngoai = |x: usize, y: usize| x >= hw || y >= c.h / 2 || c.chuan.vung[y * hw + x] == 0;
             mep += (x < 3 || y < 3 || ngoai(x - 3, y) || ngoai(x + 3, y) || ngoai(x, y - 3) || ngoai(x, y + 3)) as usize;
         }
-        if mep > 6 && da as f64 > 0.4 * to.n as f64 { Loai::Ngoai } else { cu }
+        if mep > 6 && (tay || da as f64 > 0.4 * to.n as f64) { Loai::Ngoai } else { cu }
     }
 
     /// Mọi khối quanh khung này đã yên mấy khung hình.
@@ -711,6 +799,10 @@ impl<'a> Vong<'a> {
                 continue;
             }
             if let Some(d) = kq.vat {
+                if d.chay {
+                    d.kq.into_iter().for_each(|(g, h, mau)| self.so.nho(h, g, mau, luc));
+                    continue;
+                }
                 if (self.yen_quanh(&d.khung, 0) as u64) + 1 < self.stt - kq.stt {
                     continue;
                 }
@@ -719,6 +811,10 @@ impl<'a> Vong<'a> {
                 }
                 for (g, h, mau) in d.kq {
                     let (_, v) = h.chuan();
+                    if d.so.is_none() && self.so.co_vat(&v) {
+                        // trong lúc dựng thì đã nhận ra đó là vật cũ
+                        continue;
+                    }
                     if (-LE..canh.luoi.cot as f64 + LE).contains(&v.x) && (-LE..canh.luoi.hang as f64 + LE).contains(&v.y) {
                         self.so.nhan_hinh(h, g, mau, luc);
                     }
@@ -744,13 +840,13 @@ impl<'a> Vong<'a> {
         let cho = |k: &[i32; 4]| self.da_thu.iter().filter(|t| trung(&t.khung, k) > 0.7).any(|t| luc - t.luc < 0.5 * f64::from(1u32 << t.lan.min(6)));
         for c in &self.chua_ro {
             if !cho(&c.khung) && self.yen_quanh(&c.khung, 8) >= YEN {
-                can.push(CanDung { khung: c.khung, dinh: c.dinh, nghi: false, so: None, goc: vec![] });
+                can.push(CanDung { khung: c.khung, dinh: c.dinh, nghi: false, chay: false, so: None, goc: vec![] });
             }
         }
         for (m, _) in self.ds.iter().zip(&self.loai).filter(|t| *t.1 == Loai::Nghi) {
             let k = [m.khung.x0, m.khung.y0, m.khung.x1, m.khung.y1].map(|t| 2 * t as i32);
             if !cho(&k) && self.yen_quanh(&k, 0) >= YEN {
-                can.push(CanDung { khung: k, dinh: false, nghi: true, so: None, goc: vec![] });
+                can.push(CanDung { khung: k, dinh: false, nghi: true, chay: false, so: None, goc: vec![] });
             }
         }
         let mut biet = vec![];
@@ -761,22 +857,30 @@ impl<'a> Vong<'a> {
                 if !cho(&k) && self.yen_quanh(&k, 8) >= YEN {
                     // dáng cũ sai thì góc nhìn cũ cũng không dùng được
                     let goc = if v.can_dung { vec![] } else { v.goc.iter().filter(|_| v.lech < 0.15).cloned().collect() };
-                    can.push(CanDung { khung: k, dinh: false, nghi: false, so: Some(v.so), goc });
+                    can.push(CanDung { khung: k, dinh: false, nghi: false, chay: false, so: Some(v.so), goc });
                 }
             }
             biet.push((v.so, b));
+        }
+        // vật lạ mãi không chịu nằm yên thì dựng luôn trong lúc nó chạy: có dáng rồi thì theo được
+        if self.chua_ro.iter().all(|c| c.dinh) {
+            self.la_tu = luc;
+        }
+        if can.is_empty() && luc - self.la_tu > 0.6 && luc - self.la_dung > 1.0 {
+            can.extend(self.chua_ro.iter().filter(|c| !c.dinh).map(|c| CanDung { khung: c.khung, dinh: false, nghi: true, chay: true, so: None, goc: vec![] }));
+            self.la_dung = luc;
         }
         if can.is_empty() {
             return;
         }
         // tạm ghi là đã thử, nhận được hình thì xoá
-        for c in &can {
+        for c in can.iter().filter(|c| !c.chay) {
             self.thu_hong(c.khung, luc);
         }
         if std::env::var_os("TAM_GO_SOI").is_some() {
             eprintln!("  giao việc khung {}: {:?}", self.stt, can.iter().map(|c| (c.khung, c.dinh, c.so, c.goc.len())).collect::<Vec<_>>());
         }
-        if self.gui.try_send(Viec { stt: self.stt, anh: self.sach.clone(), canh: canh.clone(), can, biet }).is_ok() {
+        if self.gui.try_send(Viec { stt: self.stt, anh: self.sach.clone(), canh: canh.clone(), can, biet, quanh: self.quanh.tt.clone() }).is_ok() {
             self.dang_dung = true;
         }
     }
@@ -839,7 +943,7 @@ impl<'a> Vong<'a> {
     }
 
     /// Lấy ảnh lúc này làm ảnh mặt gỗ trống. Chỗ ngoài tấm gỗ xoá đi, chỉ lưu ở máy này.
-    fn chup_go(&mut self) -> Result<(), String> {
+    fn chup_go(&self) -> Result<GoTrong, String> {
         let c = self.canh.clone().ok_or("Chưa thấy lưới nên chưa chụp được")?;
         if self.yen < 8 || self.loai.iter().any(|l| matches!(l, Loai::Ngoai | Loai::Nghi)) {
             return Err("Trên tấm gỗ còn thứ đang động hoặc có tay. Chờ yên rồi bấm lại".into());
@@ -854,36 +958,18 @@ impl<'a> Vong<'a> {
                 (a.uv[q], a.uv[q + 1]) = (128, 128);
             }
         }
-        let t = &self.may.ch.go_rieng;
-        let g = GoTrong { anh: a, luoi: c.luoi };
-        ghi_luoi(&t.with_extension("json"), &g.luoi).map_err(|e| e.to_string())?;
-        g.ghi(t)?;
-        self.doi_go(g, &c);
-        Ok(())
-    }
-
-    fn bo_go(&mut self) -> Result<(), String> {
-        let t = &self.may.ch.go_rieng;
-        for t in [t.clone(), t.with_extension("json")] {
-            if t.exists() {
-                std::fs::remove_file(&t).map_err(|e| format!("Không xoá được {}: {e}", t.display()))?;
-            }
-        }
-        let g = GoTrong::doc_tot_nhat(&self.may.ch)?;
-        match self.canh.clone() {
-            Some(c) => self.doi_go(g, &c),
-            None => self.go = g,
-        }
-        Ok(())
+        Ok(GoTrong { anh: a, luoi: c.luoi })
     }
 
     /// Đổi ảnh chuẩn thì xem lại mọi vật từ đầu.
-    fn doi_go(&mut self, g: GoTrong, c: &Canh) {
+    fn doi_go(&mut self, g: GoTrong) {
         self.go = g;
         self.so = SoVat::default();
-        let s = std::mem::take(&mut self.sach);
-        self.dat(c.luoi, &s, bay_gio());
-        self.sach = s;
+        if let Some(c) = self.canh.clone() {
+            let s = std::mem::take(&mut self.sach);
+            self.dat(c.luoi, &s, bay_gio());
+            self.sach = s;
+        }
     }
 }
 

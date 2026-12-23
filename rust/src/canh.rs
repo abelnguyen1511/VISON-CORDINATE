@@ -148,7 +148,7 @@ pub fn xam(a: &AnhYuv) -> Xam {
     Xam { w: a.w, h: a.h, d: a.y.iter().map(|y| (*y as f32 - 16.0) * (255.0 / 219.0)).collect() }
 }
 
-/// Khung cắt quanh tấm gỗ trên ảnh trọn khung (chừa chỗ phía sau cho vật cao): x0, y0, rộng, cao.
+/// Khung cắt quanh tấm gỗ trên ảnh trọn khung: x0, y0, rộng, cao. Phía sau chừa đủ chỗ cho vật cao 13 ô đứng sát mép xa.
 pub fn khung_cat(l: &Luoi, w: usize, h: usize) -> [usize; 4] {
     let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for x in [-2.5, l.cot as f64 + 2.5] {
@@ -158,7 +158,7 @@ pub fn khung_cat(l: &Luoi, w: usize, h: usize) -> [usize; 4] {
         }
     }
     let f = |v: f64, d: f64, tran: usize| ((v + d).trunc().clamp(0.0, tran as f64) as usize) & !1;
-    let (x0, y0, x1, y1) = (f(b[0], -60.0, w), f(b[1], -240.0, h), f(b[2], 60.0, w), f(b[3], 30.0, h));
+    let (x0, y0, x1, y1) = (f(b[0], -60.0, w), f(b[1], -290.0, h), f(b[2], 60.0, w), f(b[3], 30.0, h));
     [x0, y0, x1 - x0, y1 - y0]
 }
 

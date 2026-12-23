@@ -16,6 +16,7 @@ pub mod meo;
 pub mod mjcf;
 pub mod nep;
 pub mod quan_sat;
+pub mod quanh_go;
 pub mod tach;
 pub mod theo;
 pub mod tia;

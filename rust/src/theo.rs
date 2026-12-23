@@ -9,6 +9,7 @@ use crate::hinh_vat::HinhVat;
 use crate::khop::{nelder_mead, CaiDat, Dang, GocNhin, Khoi};
 use crate::mat_na::MatNa;
 use crate::nep::Nep;
+use crate::quanh_go::{CHUA_BIET, CO_VAT, NEN};
 use crate::tach::{AnhYuv, Manh};
 use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI};
@@ -153,18 +154,20 @@ fn tam_da_giac(d: &[(f64, f64)]) -> (f64, f64, f64) {
     if s.abs() < 1e-9 { (0.0, 0.0, 0.0) } else { (x / (3.0 * s), y / (3.0 * s), 0.5 * s.abs()) }
 }
 
+/// Dời vật trên mặt phẳng ngang qua giữa nó sao cho tâm của bóng về đúng tâm mặt nạ.
+fn ve_tam(h: &HinhVat, v: &ViTri, tt: &TuThe, m: &MatNa) -> ViTri {
+    let q = bong(h, v, tt).iter().map(|d| tam_da_giac(d)).fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0 * b.2, a.1 + b.1 * b.2, a.2 + b.2));
+    let hi = nghich_dao(&tt.h_tai(v.z + 0.5 * h.cao()));
+    let (a, b) = (tam_mat_na(m), (q.0 / q.2.max(1e-9), q.1 / q.2.max(1e-9)));
+    let (a, b) = (chieu(&hi, a.0, a.1), chieu(&hi, b.0, b.1));
+    ViTri { x: v.x + a.0 - b.0, y: v.y + a.1 - b.1, ..*v }
+}
+
 /// Dò lại chỗ đứng của vật đã biết dáng cho bóng trùng mặt nạ. nhac: cho phép vật rời mặt gỗ. Trả về (chỗ mới, lệch bóng).
 pub fn do_cho(h: &HinhVat, cu: &ViTri, tt: &TuThe, m: &MatNa, nhac: bool) -> (ViTri, f64) {
     let tron = h.tron();
-    // dời thô theo tâm mặt nạ, trên mặt phẳng ngang qua giữa vật
-    let mut dau = *cu;
-    if m.ro.iter().zip(&m.m).all(|(r, m)| *r > 0 || *m > 0) {
-        let q = bong(h, cu, tt).iter().map(|d| tam_da_giac(d)).fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0 * b.2, a.1 + b.1 * b.2, a.2 + b.2));
-        let hi = nghich_dao(&tt.h_tai(cu.z + 0.5 * h.cao()));
-        let (a, b) = (tam_mat_na(m), (q.0 / q.2.max(1e-9), q.1 / q.2.max(1e-9)));
-        let (a, b) = (chieu(&hi, a.0, a.1), chieu(&hi, b.0, b.1));
-        (dau.x, dau.y) = (cu.x + a.0 - b.0, cu.y + a.1 - b.1);
-    }
+    // dời thô theo tâm mặt nạ; bị che mất một phần thì tâm không còn đúng
+    let dau = if m.ro.iter().zip(&m.m).all(|(r, m)| *r > 0 || *m > 0) { ve_tam(h, cu, tt, m) } else { *cu };
     let r = h.cac.iter().map(|k| k.p[0].hypot(k.p[1]) + k.ban_kinh()).fold(0.3, f64::max);
     let cham = |t: &[f64]| -> f64 {
         let (goc, z) = (if tron { cu.goc } else { t[2] / r }, if nhac { t[t.len() - 1] } else { cu.z });
@@ -361,6 +364,10 @@ pub struct Vat {
     thua: f64,
     /// Lúc nằm yên nhìn rõ, bao nhiêu phần bóng là gỗ trống (bóng không bao giờ khít hẳn)
     lo: f64,
+    /// Lần xét gần nhất còn nhìn thấy bao nhiêu phần của vật
+    con: f64,
+    /// Chỗ nằm yên gần nhất
+    nam: ViTri,
     /// Đã xét xong từ lúc chỗ này yên trở lại: chừng nào còn yên thì khỏi xét nữa
     da_xet: bool,
     lich: VecDeque<(f64, ViTri)>,
@@ -380,12 +387,16 @@ pub struct ChuaRo {
 
 /// Những gì nhìn thấy ở một khung hình.
 pub struct Khung<'a> {
+    /// Số ô của tấm gỗ theo hai trục
+    pub go: (f64, f64),
     pub ds: &'a [Manh],
     /// Số của mảng tại từng pixel (0 là mặt gỗ)
     pub nhan: &'a [u8],
     pub anh: &'a AnhYuv,
     /// Vùng gỗ, nửa độ phân giải
     pub vung: &'a [u8],
+    /// Ngoài vùng gỗ thì chỗ nào là cảnh nền, chỗ nào có thứ đứng trước (xem `quanh_go`), nửa độ phân giải. Rỗng: không biết
+    pub quanh: &'a [u8],
     /// Mảng thứ i không phải vật nằm trên gỗ: tay, vật thò từ ngoài vào, cái kẹp ở rìa
     pub ngoai: &'a [bool],
     pub tt: &'a TuThe,
@@ -395,6 +406,11 @@ pub struct Khung<'a> {
 }
 
 impl Khung<'_> {
+    /// Vật nhấc lên thì chỉ quanh quẩn phía trên tấm gỗ. Ra xa hơn nữa là do khớp nhầm vào thứ khác.
+    fn hop_ly(&self, v: &ViTri) -> bool {
+        (-8.0..self.go.0 + 8.0).contains(&v.x) && (-8.0..self.go.1 + 12.0).contains(&v.y) && v.z < 25.0
+    }
+
     #[inline]
     fn so(&self, x: i32, y: i32) -> u8 {
         if x < 0 || y < 0 || x >= self.anh.w as i32 || y >= self.anh.h as i32 { 0 } else { self.nhan[y as usize * self.anh.w + x as usize] }
@@ -412,17 +428,32 @@ impl Khung<'_> {
         (self.anh.y[y * self.anh.w + x], self.anh.uv[q], self.anh.uv[q + 1])
     }
 
-    /// Dưới bóng của vật có những mảng nào: phần của từng mảng (0 là gỗ trống), tính theo diện tích phần bóng nằm trên gỗ.
+    /// Trạng thái của điểm ngoài tấm gỗ.
+    #[inline]
+    fn quanh(&self, x: i32, y: i32) -> u8 {
+        if x < 0 || y < 0 || x >= self.anh.w as i32 || y >= self.anh.h as i32 { CHUA_BIET } else { self.quanh.get(y as usize / 2 * (self.anh.w / 2) + x as usize / 2).copied().unwrap_or(CHUA_BIET) }
+    }
+
+    /// Dưới bóng của vật có những gì, tính theo phần bóng ở chỗ nhìn được: số 0 là gỗ trống hay cảnh nền, rồi tới từng mảng trên gỗ, số cuối là thứ đứng
+    /// trước cảnh nền ngoài tấm gỗ. Kèm diện tích phần nhìn được.
     fn duoi_bong(&self, dg: &[Vec<(f64, f64)>]) -> (Vec<f64>, f64) {
-        let mut dem = vec![0f64; self.ds.len() + 1];
+        let n = self.ds.len();
+        let mut dem = vec![0f64; n + 2];
         let mut tong = 0.0;
         for d in dg {
             to_da_giac(std::slice::from_ref(d), self.anh.w, self.anh.h, 0, 0, |j, a, b| {
                 for i in (a..b).step_by(2) {
-                    if self.tren_go(i as i32, j as i32) {
-                        dem[self.nhan[j * self.anh.w + i] as usize] += 1.0;
-                        tong += 1.0;
-                    }
+                    let s = if self.tren_go(i as i32, j as i32) {
+                        self.nhan[j * self.anh.w + i] as usize
+                    } else {
+                        match self.quanh(i as i32, j as i32) {
+                            NEN => 0,
+                            CO_VAT => n + 1,
+                            _ => continue,
+                        }
+                    };
+                    dem[s] += 1.0;
+                    tong += 1.0;
                 }
             });
         }
@@ -430,27 +461,32 @@ impl Khung<'_> {
         (dem, 2.0 * tong)
     }
 
-    /// Mặt nạ của vật trong mảng số `so`. mau: mảng dính cả thứ khác thì chỉ lấy phần cùng màu với vật, phần còn lại coi như chưa rõ.
-    /// khac: bóng của các vật khác, chỗ đó không biết thuộc về ai.
-    fn mat_na(&self, so: u8, khung: [i32; 4], mau: Option<&MauVat>, khac: &[&Bong]) -> MatNa {
+    /// Mặt nạ của một vật trong mảng số `so`. rieng: mảng dính cả thứ khác nên chỉ lấy phần cùng màu với vật, phần còn lại coi như chưa rõ. Ngoài tấm gỗ
+    /// thì lúc nào cũng xét màu. khac: bóng của các vật khác, chỗ đó không biết thuộc về ai.
+    fn mat_na(&self, so: u8, khung: [i32; 4], mau: &MauVat, rieng: bool, khac: &[&Bong]) -> MatNa {
         let [x0, y0, x1, y1] = khung;
         let (w, h) = ((x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
         let (mut m, mut ro) = (vec![0u8; w * h], vec![0u8; w * h]);
         for j in 0..h {
             for i in 0..w {
                 let (x, y, k) = (x0 + i as i32, y0 + j as i32, j * w + i);
-                let s = self.so(x, y);
-                if s == so {
-                    let la = mau.is_none_or(|c| {
-                        let (a, b, d) = self.mau(x, y);
-                        c.giong(a, b, d)
-                    });
-                    m[k] = la as u8;
-                    ro[k] = la as u8;
+                let giong = || {
+                    let (a, b, d) = self.mau(x, y);
+                    mau.giong(a, b, d)
+                };
+                (m[k], ro[k]) = if self.tren_go(x, y) {
+                    match self.so(x, y) {
+                        // mảng khác có thể đang che
+                        s if s == so => if !rieng || giong() { (1, 1) } else { (0, 0) },
+                        s => (0, (s == 0) as u8),
+                    }
                 } else {
-                    // ngoài tấm gỗ thì không có gì để so nên không biết; mảng khác có thể đang che
-                    ro[k] = (s == 0 && self.tren_go(x, y)) as u8;
-                }
+                    match self.quanh(x, y) {
+                        NEN => (0, 1),
+                        CO_VAT if giong() => (1, 1),
+                        _ => (0, 0),
+                    }
+                };
             }
         }
         for d in khac.iter().flat_map(|b| b.iter()) {
@@ -462,13 +498,22 @@ impl Khung<'_> {
         MatNa::moi(x0, y0, w, h, m, ro)
     }
 
-    /// Phần của mảng `so` nằm ngoài khung này giống màu vật bao nhiêu. Giống nhiều tức là màu không giúp tách vật khỏi tay.
+    /// Phần của mảng `so` (hay của thứ đứng ngoài tấm gỗ, so = u8::MAX) nằm ngoài khung này giống màu vật bao nhiêu. Giống nhiều tức là màu không giúp
+    /// tách vật khỏi tay.
     fn giong_ngoai(&self, so: u8, khung: &[i32; 4], mau: &MauVat) -> f64 {
-        let g = &self.ds[so as usize - 1].khung;
+        let la_go = so != u8::MAX;
+        let g = if la_go {
+            let g = &self.ds[so as usize - 1].khung;
+            [g.x0, g.y0, g.x1, g.y1].map(|t| 2 * t as i32)
+        } else {
+            let (a, b) = (khung[2] - khung[0], khung[3] - khung[1]);
+            [(khung[0] - a).max(0), (khung[1] - b).max(0), (khung[2] + a).min(self.anh.w as i32), (khung[3] + b).min(self.anh.h as i32)]
+        };
         let (mut n, mut t) = (0, 0);
-        for y in (2 * g.y0 as i32..2 * g.y1 as i32).step_by(4) {
-            for x in (2 * g.x0 as i32..2 * g.x1 as i32).step_by(4) {
-                if self.so(x, y) == so && !(khung[0]..khung[2]).contains(&x) | !(khung[1]..khung[3]).contains(&y) {
+        for y in (g[1]..g[3]).step_by(4) {
+            for x in (g[0]..g[2]).step_by(4) {
+                let la = if la_go { self.so(x, y) == so } else { !self.tren_go(x, y) && self.quanh(x, y) == CO_VAT };
+                if la && !(khung[0]..khung[2]).contains(&x) | !(khung[1]..khung[3]).contains(&y) {
                     let (a, b, c) = self.mau(x, y);
                     n += 1;
                     t += mau.giong(a, b, c) as i32;
@@ -492,6 +537,23 @@ impl Khung<'_> {
         let khung = v.map(|v| [v.x0 + g.x0, v.y0 + g.y0, v.x1 + g.x0, v.y1 + g.y0].map(|t| 2 * t as i32));
         (4.0 * n as f64, khung)
     }
+}
+
+/// Phần bóng không bị các bóng khác che (pixel).
+fn ho(dg: &Bong, khac: &[&Bong]) -> f64 {
+    if khac.is_empty() {
+        return dien_tich(dg);
+    }
+    let b = bao(dg, 2.0);
+    let (w, h) = ((b[2] - b[0]).max(2) as usize / 2 + 1, (b[3] - b[1]).max(2) as usize / 2 + 1);
+    let mut m = vec![0u8; w * h];
+    let mut to = |d: &[(f64, f64)], v: u8| {
+        let d: Vec<(f64, f64)> = d.iter().map(|p| ((p.0 - b[0] as f64) * 0.5, (p.1 - b[1] as f64) * 0.5)).collect();
+        to_da_giac(&[d], w, h, 0, 0, |j, x, y| m[j * w + x..j * w + y].fill(v));
+    };
+    dg.iter().for_each(|d| to(d, 1));
+    khac.iter().flat_map(|k| k.iter()).for_each(|d| to(d, 0));
+    4.0 * m.iter().map(|v| *v as f64).sum::<f64>()
 }
 
 /// Bóng của một vật: các đa giác lồi.
@@ -545,8 +607,12 @@ const NHIEU: (f64, f64) = (0.035, 0.03);
 pub struct SoVat {
     pub ds: Vec<Vat>,
     da_mat: Vec<Vat>,
+    /// Vừa so phần nào với vật số mấy mà không khớp: khoan so lại
+    da_so: Vec<([i32; 4], u32, f64)>,
     ke: u32,
     ban_ke: u32,
+    /// Lần cập nhật gần nhất
+    luc_xet: f64,
 }
 
 impl SoVat {
@@ -554,25 +620,29 @@ impl SoVat {
     pub fn cap_nhat(&mut self, k: &Khung) -> Vec<ChuaRo> {
         let n = k.ds.len();
         let mut dang_bong: Vec<Bong> = self.ds.iter().map(|v| bong(&v.hinh, &v.vt, k.tt)).collect();
-        // vật cao đứng gần mép xa thì phần lớn bóng nằm ngoài tấm gỗ, chỗ không so được: chỉ tính phần trên gỗ
-        let (phu, tren_go): (Vec<Vec<f64>>, Vec<f64>) = dang_bong.iter().map(|d| k.duoi_bong(d)).unzip();
-        // mảng nào dính tới những vật nào
-        let mut cua: Vec<Vec<usize>> = vec![vec![]; n + 1];
+        // vật cao đứng gần mép xa thì phần lớn bóng nằm ngoài tấm gỗ, có khi không biết ở đó là gì: chỉ tính phần nhìn được
+        let (phu, thay): (Vec<Vec<f64>>, Vec<f64>) = dang_bong.iter().map(|d| k.duoi_bong(d)).unzip();
+        // mảng nào dính tới những vật nào; số n + 1 là thứ đứng ngoài tấm gỗ
+        let mut cua: Vec<Vec<usize>> = vec![vec![]; n + 2];
         for (i, p) in phu.iter().enumerate() {
-            for s in 1..=n {
+            for s in 1..=n + 1 {
                 if p[s] > 0.12 {
                     cua[s].push(i);
                 }
             }
         }
         let cd = CaiDat::default();
-        let mut da_nhan = vec![false; n + 1];
+        let mut da_nhan = vec![false; n + 2];
         // mảng nào còn dính vật chưa khớp thì chưa xét phần dư của nó
-        let mut chua_yen = vec![false; n + 1];
+        let mut chua_yen = vec![false; n + 2];
+        // vật khuất hẳn thì nằm phía sau, không che ai
+        let khuat: Vec<bool> = self.ds.iter().map(|v| v.khuat()).collect();
         for i in 0..self.ds.len() {
             let (p, dg) = (&phu[i], &dang_bong[i]);
-            let s = (1..=n).max_by(|&a, &b| p[a].total_cmp(&p[b])).filter(|&s| p[s] > 0.12);
-            let dt = tren_go[i].max(1.0);
+            // mảng trên gỗ trước, không có mới xét thứ đứng ngoài tấm gỗ
+            let s = (1..=n).max_by(|&a, &b| p[a].total_cmp(&p[b])).filter(|&s| p[s] > 0.12).or((p[n + 1] > 0.12).then_some(n + 1));
+            let ngoai = s.is_some_and(|s| s > n || k.ngoai[s - 1]);
+            let dt = thay[i].max(1.0);
             // quanh vật không có gì đổi từ lần xét trước thì nó vẫn ở đó, số giữ nguyên tuyệt đối
             let yen = (k.yen)(bao(dg, 8.0));
             if yen >= DU_YEN && self.ds[i].da_xet {
@@ -583,78 +653,81 @@ impl SoVat {
                     v.tinh_trang = TinhTrang::Yen;
                 }
                 if let Some(s) = s {
-                    da_nhan[s] |= !k.ngoai[s - 1];
+                    da_nhan[s] |= !ngoai;
                     chua_yen[s] |= v.xau > 0 || v.tinh_trang != TinhTrang::Yen;
                 }
                 continue;
             }
             self.ds[i].da_xet = yen >= DU_YEN;
             // vật khác dính chung mảng: chỗ thuộc bóng của nó thì không tính cho vật này
-            let khac: Vec<&Bong> = s.map_or(vec![], |s| cua[s].iter().filter(|&&j| j != i).map(|&j| &dang_bong[j]).collect());
+            let khac: Vec<&Bong> = s.map_or(vec![], |s| (0..dang_bong.len()).filter(|j| *j != i && !khuat[*j] && (cua[s].contains(j) || p[n + 1] > 0.0 && cua[n + 1].contains(j))).map(|j| &dang_bong[j]).collect());
             let v = &mut self.ds[i];
-            let kq = match s {
-                Some(s) => {
+            // cả bóng rơi vào chỗ trống thì nó không còn ở đó: để `nhan_lai` tìm ở các mảng chưa ai nhận
+            let kq = s.and_then(|s| {
+                // một mình nó: lấy trọn mảng; dính với thứ khác: chỉ lấy phần cùng màu, quanh chỗ cũ
+                let mut kh = bao(dg, 0.35 * dien_tich(dg).sqrt() + 24.0);
+                let dinh = ngoai || cua[s].len() > 1 || {
+                    let to = 4.0 * k.ds[s - 1].khung.n as f64;
+                    // chỗ nó đứng vẫn kín, không lộ gỗ ra, mà mảng lại to thêm: nó còn nguyên đó, có thứ khác vừa dính vào
+                    let them = v.tinh_trang == TinhTrang::Yen && p[0] < v.lo + 0.02 && to - p[s] * dt > (0.03 + v.thua) * dien_tich(dg) + 100.0;
+                    to > 1.35 * dt || them
+                };
+                if !dinh {
                     let g = &k.ds[s - 1].khung;
-                    let to = 4.0 * g.n as f64;
-                    let dinh = k.ngoai[s - 1] || cua[s].len() > 1 || to > 1.35 * dt;
-                    // một mình nó: lấy trọn mảng; dính với thứ khác: chỉ lấy phần cùng màu, quanh chỗ cũ
-                    let b = bao(dg, 0.35 * dien_tich(dg).sqrt() + 24.0);
-                    let kh = if dinh { b } else { let g = [2 * g.x0 as i32 - 6, 2 * g.y0 as i32 - 6, 2 * g.x1 as i32 + 6, 2 * g.y1 as i32 + 6]; [g[0].min(b[0]), g[1].min(b[1]), g[2].max(b[2]), g[3].max(b[3])] };
-                    // tay che lên mà cùng màu với vật: không biết đâu là vật. Vật dời chỗ thì ở chỗ cũ phải lộ gỗ ra; chưa lộ thì nó còn ở đó
-                    if k.ngoai[s - 1] && p[0] < v.lo + 0.04 && k.giong_ngoai(s as u8, &bao(dg, 0.5 * dien_tich(dg).sqrt() + 10.0), &v.mau) > 0.25 {
-                        v.che(k.luc);
-                        continue;
-                    }
-                    let m = k.mat_na(s as u8, kh, dinh.then_some(&v.mau), &khac);
-                    let ok = m.dien_tich > if dinh { 0.4 * dt } else { 0.3 * dt };
-                    da_nhan[s] = !k.ngoai[s - 1];
-                    if !ok && !dinh { None } else { Some((m, dinh, ok)) }
+                    kh = [kh[0].min(2 * g.x0 as i32 - 6), kh[1].min(2 * g.y0 as i32 - 6), kh[2].max(2 * g.x1 as i32 + 6), kh[3].max(2 * g.y1 as i32 + 6)];
                 }
-                // cả bóng rơi vào gỗ trống: có khi nó vừa nhảy xa, tìm ở các mảng chưa ai nhận
-                None => (1..=n).filter(|&t| cua[t].is_empty() && !k.ngoai[t - 1] && !da_nhan[t]).filter_map(|t| {
-                    let g = &k.ds[t - 1].khung;
-                    let m = k.mat_na(t as u8, [2 * g.x0 as i32 - 6, 2 * g.y0 as i32 - 6, 2 * g.x1 as i32 + 6, 2 * g.y1 as i32 + 6], None, &[]);
-                    let e = v.mau.khac(&MauVat::hoc(k.anh, &m));
-                    ((m.dien_tich / dien_tich(dg)).ln().abs() < 0.6 && e < 14.0).then_some((e, t, m))
-                }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, t, m)| {
-                    da_nhan[t] = true;
-                    (m, false, true)
-                }),
-            };
-            let Some((m, dinh, ok)) = kq else {
+                let so = if s > n { u8::MAX } else { s as u8 };
+                // tay che lên mà cùng màu với vật: không biết đâu là vật. Vật dời chỗ thì ở chỗ cũ phải lộ gỗ ra; chưa lộ thì nó còn ở đó
+                let mu = ngoai && k.giong_ngoai(so, &bao(dg, 0.5 * dien_tich(dg).sqrt() + 10.0), &v.mau) > 0.25;
+                if mu && p[0] < v.lo + 0.04 {
+                    v.con = 1.0;
+                    return Some((None, true, true));
+                }
+                let m = k.mat_na(so, kh, &v.mau, dinh, &khac);
+                v.con = m.dien_tich / dt;
+                // khuất một phần sau vật đã biết thì biết trước còn thấy được bao nhiêu
+                let ok = v.con > if dinh { 0.4 * (ho(dg, &khac) / dt).clamp(0.3, 1.0) } else { 0.3 };
+                da_nhan[s] = !ngoai;
+                // bị che gần hết: giữ nguyên chỗ
+                if ok { Some((Some(m), dinh, mu)) } else { dinh.then_some((None, true, mu)) }
+            });
+            let Some((m, dinh, mu)) = kq else {
                 s.inspect(|&s| chua_yen[s] = true);
+                v.da_xet = false;
                 continue;
             };
-            if !ok {
-                // bị che gần hết: giữ nguyên chỗ
+            let Some(m) = m else {
                 v.che(k.luc);
                 continue;
-            }
+            };
             let sai = m.sai(cd.sai_mep);
             let cu = lech_bong(&v.hinh, &v.vt, k.tt, &m);
             let nguong = v.lech0 + 2.5 * sai;
-            let dang_yen = v.tinh_trang == TinhTrang::Yen;
+            // vừa hết bị che cũng vậy: còn khớp ở chỗ cũ thì nó chưa hề nhúc nhích
+            let dang_yen = v.tinh_trang == TinhTrang::Yen || v.tinh_trang == TinhTrang::Che && v.vt.z == 0.0;
             let (mut moi, mut e) = if cu < v.lech0 + 0.7 * sai && dang_yen { (v.vt, cu) } else { do_cho(&v.hinh, &ViTri { z: 0.0, ..v.vt }, k.tt, &m, false) };
             if dang_yen && e > cu - 0.5 * sai && cu < nguong {
                 // dời đi cũng không khớp hơn bao nhiêu: ảnh nhiễu làm mép xê dịch chứ vật không nhúc nhích
                 (moi, e) = (v.vt, cu);
                 v.lech0 += 0.1 * (cu - v.lech0);
             }
-            if e > nguong && !dinh {
-                // đứng trên mặt gỗ thì không khớp: có thể đã bị nhấc lên
-                let t = do_cho(&v.hinh, &ViTri { z: v.vt.z.max(1.0), ..moi }, k.tt, &m, true);
-                if t.1 < 0.7 * e && t.0.z > 0.3 {
+            let dang_nhac = v.vt.z > 0.0;
+            if !mu && (e > nguong || dang_nhac && e > v.lech0 + 0.7 * sai || dinh && e > v.lech0 + 1.2 * sai) {
+                // đứng trên mặt gỗ thì không khớp hẳn: có thể đã bị nhấc lên. Vật nhấc lên trông hao hao vật bị đẩy ra xa, chỉ khác là không nhỏ đi
+                let t = [ViTri { z: v.vt.z.max(0.5), ..v.vt }, ViTri { z: v.vt.z.max(1.0), ..moi }].map(|d| do_cho(&v.hinh, &d, k.tt, &m, true));
+                let t = if t[0].1 < t[1].1 + 0.3 * sai { t[0] } else { t[1] };
+                if t.1 < if dang_nhac { e - 0.3 * sai } else { 0.7 * e } && t.0.z > 0.25 && k.hop_ly(&t.0) {
                     (moi, e) = t;
                 }
             }
-            if dinh && e > nguong + 0.12 {
+            if dinh && e > nguong + if mu { 0.0 } else { 0.12 } {
                 v.che(k.luc);
                 continue;
             }
             v.lech = e;
             v.xau = if e > nguong { v.xau + 1 } else { 0 };
             v.dat_cho(moi, k.luc);
-            if !dinh && v.tinh_trang == TinhTrang::Yen {
+            if !ngoai && v.tinh_trang == TinhTrang::Yen {
                 v.lo += 0.3 * (p[0] - v.lo);
             }
             if let Some(s) = s.filter(|_| v.xau > 0 || v.tinh_trang != TinhTrang::Yen) {
@@ -664,6 +737,7 @@ impl SoVat {
         }
         // mảng to hơn hẳn các vật đã biết trong đó: có vật mới đặt sát bên hoặc che lên
         let mut chua_ro = vec![];
+        let dang_ro: Vec<Bong> = dang_bong.iter().zip(&self.ds).filter(|t| !t.1.khuat()).map(|t| t.0.clone()).collect();
         for s in (1..=n).filter(|&s| !k.ngoai[s - 1] && !chua_yen[s]) {
             if !da_nhan[s] {
                 let g = &k.ds[s - 1].khung;
@@ -671,32 +745,111 @@ impl SoVat {
                 continue;
             }
             let phep: f64 = cua[s].iter().map(|&i| self.ds[i].thua * dien_tich(&dang_bong[i])).sum();
-            if let (n, Some(khung)) = k.phan_du(s as u8, &dang_bong) {
+            if let (n, Some(khung)) = k.phan_du(s as u8, &dang_ro) {
                 if n > 1.5 * phep + 200.0 {
                     chua_ro.push(ChuaRo { manh: s as u8, khung, dinh: true });
                 }
             }
         }
-        // vật không còn dấu vết: đợi một chút rồi mới bỏ
-        let luc = k.luc;
-        let (con, mat): (Vec<Vat>, Vec<Vat>) = std::mem::take(&mut self.ds).into_iter().partition(|v| luc - v.thay <= MAT);
-        self.ds = con;
-        self.da_mat.extend(mat);
-        self.da_mat.retain(|v| luc - v.thay < NHO);
+        self.nhan_lai(k, &mut chua_ro);
+        self.bo_mat(k.luc);
         for v in &mut self.ds {
-            v.can_dung = v.xau >= 4 && luc - v.dung > 0.25 && v.tinh_trang != TinhTrang::Che;
+            v.can_dung = v.xau >= 4 && k.luc - v.dung > 0.25 && v.tinh_trang != TinhTrang::Che;
         }
         chua_ro
     }
 
-    /// Khung hình y như khung trước: không vật nào mất đi hay nhúc nhích.
+    /// Vật không còn dấu vết: đợi một chút rồi mới bỏ.
+    fn bo_mat(&mut self, luc: f64) {
+        let (con, mat): (Vec<Vat>, Vec<Vat>) = std::mem::take(&mut self.ds).into_iter().partition(|v| luc - v.thay <= MAT);
+        self.ds = con;
+        self.da_mat.extend(mat);
+        self.da_mat.retain(|v| luc - v.thay < NHO);
+        self.luc_xet = luc;
+    }
+
+    /// Phần chưa biết là gì có khi chính là vật vừa nhảy xa, vừa ló ra sau vật khác, hay vừa bị nhấc đi rồi đặt lại. Cùng màu và khít đúng dáng cũ thì
+    /// nhận lại ngay, giữ nguyên số và dáng, khỏi phải chờ nằm yên để dựng hình.
+    fn nhan_lai(&mut self, k: &Khung, chua_ro: &mut Vec<ChuaRo>) {
+        self.da_so.retain(|t| k.luc - t.2 < 0.25);
+        let sai_mep = CaiDat::default().sai_mep;
+        let mut thu = 0;
+        chua_ro.retain(|c| {
+            let mat = |v: &Vat| v.thay < k.luc || v.khuat();
+            if self.da_mat.is_empty() && !self.ds.iter().any(mat) {
+                return true;
+            }
+            let da: Vec<Bong> = self.ds.iter().filter(|v| !mat(v)).map(|v| bong(&v.hinh, &v.vt, k.tt)).collect();
+            let khac: Vec<&Bong> = da.iter().collect();
+            let noi = |x: i32, y: i32| [c.khung[0] - x, c.khung[1] - y, c.khung[2] + x, c.khung[3] + y];
+            let m = k.mat_na(c.manh, noi(6, 6), &MauVat::default(), false, &khac);
+            if m.dien_tich < 60.0 {
+                return true;
+            }
+            let mau = MauVat::hoc(k.anh, &m);
+            // (khác màu bao nhiêu, đang ở danh sách nào, thứ mấy)
+            let mut ung: Vec<(f32, bool, usize)> = self.ds.iter().enumerate().filter(|t| mat(t.1)).map(|(i, v)| (v.mau.khac(&mau), true, i))
+                .chain(self.da_mat.iter().enumerate().map(|(i, v)| (v.mau.khac(&mau), false, i))).filter(|t| t.0 < 14.0).collect();
+            ung.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, con, i) in ung {
+                let v = if con { &self.ds[i] } else { &self.da_mat[i] };
+                if thu >= 3 || self.da_so.iter().any(|t| t.1 == v.ban && t.0.iter().zip(&c.khung).all(|(a, b)| (a - b).abs() < 6)) {
+                    continue;
+                }
+                let dau = ve_tam(&v.hinh, &ViTri { z: 0.0, ..v.vt }, k.tt, &m);
+                let dg = bong(&v.hinh, &dau, k.tt);
+                if m.dien_tich > 1.7 * dien_tich(&dg) || !k.hop_ly(&dau) {
+                    continue;
+                }
+                thu += 1;
+                // xét rộng ra cả phần có thể đang khuất
+                let b = bao(&dg, 6.0);
+                let m = k.mat_na(c.manh, noi(b[2] - b[0], b[3] - b[1]), &v.mau, c.dinh, &khac);
+                // vừa mới mất dấu thì chắc là nó đang chạy nhanh, hình còn nhoè: dễ tính hơn
+                let phep = (v.lech0 + 2.5 * m.sai(sai_mep)).max(if con { 0.16 } else { 0.05 });
+                let thay = |v2: &ViTri| m.dien_tich / dien_tich(&bong(&v.hinh, v2, k.tt)).max(1.0);
+                // chỗ nằm cũ trước đã
+                let mut kq = (v.nam, lech_bong(&v.hinh, &v.nam, k.tt, &m));
+                if kq.1 > phep {
+                    kq = do_cho(&v.hinh, &dau, k.tt, &m, false);
+                }
+                if kq.1 > phep && thay(&kq.0) > 0.6 {
+                    kq = do_cho(&v.hinh, &ViTri { z: 1.5, ..kq.0 }, k.tt, &m, true);
+                }
+                if kq.1 > phep || thay(&kq.0) < 0.15 || !k.hop_ly(&kq.0) {
+                    self.da_so.push((c.khung, v.ban, k.luc));
+                    continue;
+                }
+                let mut v = if con { self.ds.remove(i) } else { self.da_mat.swap_remove(i) };
+                if v.so == 0 {
+                    self.ke += 1;
+                    v.so = self.ke;
+                }
+                v.lich.clear();
+                v.dat_cho(kq.0, k.luc);
+                (v.lech, v.xau, v.con, v.da_xet, v.v) = (kq.1, 0, 1.0, false, [0.0; 4]);
+                self.ds.push(v);
+                self.ds.sort_by_key(|v| v.so);
+                return false;
+            }
+            true
+        });
+    }
+
+    /// Khung hình y như khung trước: vật nào vừa còn thấy thì vẫn ở đó.
     pub fn van_yen(&mut self, luc: f64) {
-        for v in &mut self.ds {
+        for v in self.ds.iter_mut().filter(|v| v.thay >= self.luc_xet) {
             v.thay = luc;
             if v.tinh_trang != TinhTrang::Che {
                 v.do_luc = luc;
             }
         }
+        self.bo_mat(luc);
+    }
+
+    /// Mọi vật đều đang nằm yên trên mặt gỗ và nhìn thấy rõ.
+    pub fn yen_ca(&self) -> bool {
+        self.ds.iter().all(|v| v.tinh_trang == TinhTrang::Yen && v.thay >= self.luc_xet)
     }
 
     /// Cả tấm gỗ đang bị dời hay bị che: giữ nguyên mọi thứ, chưa coi là mất.
@@ -706,43 +859,68 @@ impl SoVat {
         }
     }
 
-    /// Nhận một hình vừa dựng xong ở hệ trục tấm gỗ. Trùng chỗ với vật đang có thì sửa dáng của vật đó, giống vật vừa mất thì trả lại số cũ.
-    pub fn nhan_hinh(&mut self, h: HinhVat, g: GocNhin, mau: MauVat, luc: f64) -> u32 {
+    /// Nhớ dáng của một vật dựng được trong lúc nó đang chạy: giờ nó đã ở chỗ khác rồi, `nhan_lai` sẽ tự tìm.
+    pub fn nho(&mut self, h: HinhVat, g: GocNhin, mau: MauVat, luc: f64) {
+        self.da_mat.retain(|v| v.so > 0 || v.mau.khac(&mau) > 9.0);
+        let mut v = self.vat_moi(h, g, mau, luc);
+        v.goc.clear();
+        self.da_mat.push(v);
+    }
+
+    fn vat_moi(&mut self, h: HinhVat, g: GocNhin, mau: MauVat, luc: f64) -> Vat {
         self.ban_ke += 1;
-        let ban = self.ban_ke;
         let (hinh, vt) = h.chuan();
         let lech0 = lech_bong(&hinh, &vt, &g.tt, &g.m);
         let thua = thua(&g.m, &bong(&hinh, &vt, &g.tt));
-        let gan = |v: &Vat| (v.vt.x - vt.x).hypot(v.vt.y - vt.y);
-        let r = hinh.cac.iter().map(|k| k.ban_kinh()).fold(0.3, f64::max);
         let cu = GocCu { tt: g.tt, m: g.m, cao: g.cao, nep: g.nep };
+        Vat {
+            so: 0, ban: self.ban_ke, hinh, vt, nam: vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu],
+            can_dung: false, thua, lo: 0.02, con: 1.0, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0,
+        }
+    }
+
+    /// Chỗ này đã có một vật đang khớp tốt.
+    pub fn co_vat(&self, vt: &ViTri) -> bool {
+        self.ds.iter().any(|v| {
+            let r = v.hinh.cac.iter().map(|k| k.ban_kinh()).fold(0.3, f64::max);
+            (v.vt.x - vt.x).hypot(v.vt.y - vt.y) < 0.5 * r && !v.can_dung && v.xau == 0
+        })
+    }
+
+    /// Nhận một hình vừa dựng xong ở hệ trục tấm gỗ. Trùng chỗ với vật đang có thì sửa dáng của vật đó, giống vật vừa mất thì trả lại số cũ.
+    pub fn nhan_hinh(&mut self, h: HinhVat, g: GocNhin, mau: MauVat, luc: f64) -> u32 {
+        let mut moi = self.vat_moi(h, g, mau, luc);
+        let vt = moi.vt;
+        let gan = |v: &Vat| (v.vt.x - vt.x).hypot(v.vt.y - vt.y);
+        let r = moi.hinh.cac.iter().map(|k| k.ban_kinh()).fold(0.3, f64::max);
         // cùng chỗ mà khác hẳn màu: vật cũ đã bị thay bằng vật khác
-        if let Some(i) = self.ds.iter().position(|v| gan(v) < 0.5 * r && v.can_dung && v.mau.khac(&mau) > 25.0) {
+        if let Some(i) = self.ds.iter().position(|v| gan(v) < 0.5 * r && v.can_dung && v.mau.khac(&moi.mau) > 25.0) {
             let v = self.ds.remove(i);
             self.da_mat.push(v);
         }
-        if let Some(v) = self.ds.iter_mut().filter(|v| gan(v) < 0.9 * r + 0.3 && (v.can_dung || gan(v) < 0.5 * r)).min_by(|a, b| gan(a).total_cmp(&gan(b))) {
-            v.goc.retain(|c| c.lech(&cu.tt) > 0.15);
-            v.goc.insert(0, cu);
-            v.goc.truncate(5);
-            (v.hinh, v.vt, v.mau, v.lech0, v.lech, v.thua) = (hinh, vt, mau, lech0, lech0, thua);
-            (v.can_dung, v.xau, v.v, v.tinh_trang, v.da_xet) = (false, 0, [0.0; 4], TinhTrang::Yen, false);
-            v.lich.clear();
-            (v.thay, v.do_luc) = (luc, luc);
-            v.ban = ban;
+        if let Some(v) = self.ds.iter_mut().filter(|v| !v.khuat() && gan(v) < 0.9 * r + 0.3 && (v.can_dung || gan(v) < 0.5 * r)).min_by(|a, b| gan(a).total_cmp(&gan(b))) {
+            // vẫn là nó, chỉ có dáng là mới; giữ lại các góc nhìn cũ
+            moi.goc.extend(v.goc.drain(..).filter(|c| c.lech(&moi.goc[0].tt) > 0.15).take(4).collect::<Vec<_>>());
+            (moi.so, moi.tu) = (v.so, v.tu);
+            *v = moi;
             return v.so;
         }
-        // giống một vật vừa bị lấy đi: cùng màu, thể tích xấp xỉ
+        // giống một vật vừa bị lấy đi, hay vật đang khuất: cùng màu, thể tích xấp xỉ
         let tt = |h: &HinhVat| h.cac.iter().map(|k| k.the_tich()).sum::<f64>();
-        let giong = |v: &Vat| v.mau.khac(&mau) < 9.0 && (tt(&v.hinh) / tt(&hinh)).ln().abs() < 0.7;
-        let so = match (0..self.da_mat.len()).filter(|&i| giong(&self.da_mat[i])).min_by(|&a, &b| self.da_mat[a].mau.khac(&mau).total_cmp(&self.da_mat[b].mau.khac(&mau))) {
+        if let Some(i) = self.ds.iter().position(|v| v.khuat() && v.mau.khac(&moi.mau) < 9.0 && (tt(&v.hinh) / tt(&moi.hinh)).ln().abs() < 1.2) {
+            let v = self.ds.remove(i);
+            self.da_mat.push(v);
+        }
+        let giong = |v: &Vat| v.so > 0 && v.mau.khac(&moi.mau) < 9.0 && (tt(&v.hinh) / tt(&moi.hinh)).ln().abs() < 1.2;
+        moi.so = match (0..self.da_mat.len()).filter(|&i| giong(&self.da_mat[i])).min_by(|&a, &b| self.da_mat[a].mau.khac(&moi.mau).total_cmp(&self.da_mat[b].mau.khac(&moi.mau))) {
             Some(i) => self.da_mat.swap_remove(i).so,
             None => {
                 self.ke += 1;
                 self.ke
             }
         };
-        self.ds.push(Vat { so, ban, hinh, vt, tinh_trang: TinhTrang::Yen, v: [0.0; 4], tu: luc, thay: luc, do_luc: luc, lech: lech0, lech0, mau, goc: vec![cu], can_dung: false, thua, lo: 0.02, da_xet: false, lich: VecDeque::new(), dung: luc - 1.0, xau: 0 });
+        let so = moi.so;
+        self.ds.push(moi);
         self.ds.sort_by_key(|v| v.so);
         so
     }
@@ -756,8 +934,10 @@ impl SoVat {
             v.lich.clear();
             v.v = [0.0; 4];
             v.thay = luc;
-            (v.vt.x, v.vt.y) = chieu(m, v.vt.x, v.vt.y);
-            v.vt.goc = gon_goc(v.vt.goc + goc);
+            for t in [&mut v.vt, &mut v.nam] {
+                (t.x, t.y) = chieu(m, t.x, t.y);
+                t.goc = gon_goc(t.goc + goc);
+            }
             for g in &mut v.goc {
                 g.tt = doi_truc(&g.tt, &nguoc);
             }
@@ -779,6 +959,11 @@ impl GocCu {
 }
 
 impl Vat {
+    /// Khuất hẳn sau thứ khác, không còn thấy điểm nào có màu của nó.
+    fn khuat(&self) -> bool {
+        self.tinh_trang == TinhTrang::Che && self.con < 0.05
+    }
+
     fn che(&mut self, luc: f64) {
         self.da_xet = false;
         self.thay = luc;
@@ -821,6 +1006,9 @@ impl Vat {
         }
         self.tinh_trang = if self.vt.z > 0.3 { TinhTrang::Nhac } else if yen { TinhTrang::Yen } else { TinhTrang::Dong };
         self.vt.goc = gon_goc(self.vt.goc);
+        if self.tinh_trang == TinhTrang::Yen {
+            self.nam = self.vt;
+        }
     }
 
     pub fn xuat(&self) -> VatXuat {
@@ -903,7 +1091,13 @@ mod thu {
         let v2 = ViTri { x: v.x + 2.6, y: v.y - 1.0, ..v };
         let (mut anh, vung) = (AnhYuv { w, h: c, y: vec![140; w * c], uv: vec![120; w * c / 2] }, vec![1u8; w * c / 4]);
         let mut nhan = vec![0u8; w * c];
+        let rieng = ve(&h, &v, &tt);
+        let mut mau1 = MauVat::default();
         for (i, v) in [v, v2].iter().enumerate() {
+            if i == 1 {
+                // màu của vật 1 đã học từ lúc chỉ có mình nó
+                mau1 = MauVat::hoc(&anh, &rieng);
+            }
             for d in bong(&h, v, &tt) {
                 to_da_giac(&[d], w, c, 0, 0, |j, a, b| {
                     nhan[j * w + a..j * w + b].fill(1);
@@ -917,19 +1111,91 @@ mod thu {
         }
         let mut s = SoVat::default();
         let m1 = MatNa::tu_nhan(&nhan, w, c, 1, 4).unwrap();
-        // chỉ học màu ở phần của vật 1
-        let rieng = ve(&h, &v, &tt);
-        s.nhan_hinh(HinhVat { cac: h.dat(&v), ..hop() }, GocNhin::moi(tt, rieng.clone(), None), MauVat::hoc(&anh, &rieng), 0.0);
+        s.nhan_hinh(HinhVat { cac: h.dat(&v), ..hop() }, GocNhin::moi(tt, rieng, None), mau1, 0.0);
         let (x, y) = (m1.x0.max(0) as usize / 2, m1.y0.max(0) as usize / 2);
         let g = Vung { x0: x, y0: y, x1: x + m1.w / 2, y1: y + m1.h / 2, n: m1.dien_tich as usize / 4 };
         let ds = [Manh { vien: vec![], khung: g, cham_mep: false, da: 0.0 }];
-        let r = s.cap_nhat(&Khung { ds: &ds, nhan: &nhan, anh: &anh, vung: &vung, ngoai: &[false], tt: &tt, luc: 0.03, yen: &|_| 0 });
-        assert_eq!(r.len(), 1);
+        let r = s.cap_nhat(&Khung { go: (19.0, 26.0), ds: &ds, nhan: &nhan, anh: &anh, vung: &vung, quanh: &[], ngoai: &[false], tt: &tt, luc: 0.03, yen: &|_| 0 });
+        assert_eq!(r.len(), 1, "{:?} {:?} lệch {} (lúc dựng {})", s.ds[0].tinh_trang, s.ds[0].vt, s.ds[0].lech, s.ds[0].lech0);
         assert!(r[0].dinh);
         assert!((s.ds[0].vt.x - v.x).hypot(s.ds[0].vt.y - v.y) < 0.05, "{:?}", s.ds[0].vt);
         let (a, b) = (bong(&h, &v2, &tt), r[0].khung);
         let t = tam_da_giac(&a[0]);
         assert!(t.0 > b[0] as f64 && t.0 < b[2] as f64 && t.1 > b[1] as f64 && t.1 < b[3] as f64, "{t:?} {b:?}");
+    }
+
+    /// Tô một vật màu `mau` ở chỗ v lên ảnh và lên nhãn `so`.
+    fn to(anh: &mut AnhYuv, nhan: &mut [u8], h: &HinhVat, v: &ViTri, tt: &TuThe, mau: [u8; 3], so: u8) {
+        let (w, c) = (anh.w, anh.h);
+        for d in bong(h, v, tt) {
+            to_da_giac(&[d], w, c, 0, 0, |j, a, b| {
+                nhan[j * w + a..j * w + b].fill(so);
+                for x in a..b {
+                    anh.y[j * w + x] = mau[0];
+                    let q = (j / 2 * (w / 2) + x / 2) * 2;
+                    (anh.uv[q], anh.uv[q + 1]) = (mau[1], mau[2]);
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn nhan_lai_vat_lo_ra_sau_vat_khac() {
+        let tt = camera_thu();
+        let (w, c) = (1640usize, 1232usize);
+        let trong = AnhYuv { w, h: c, y: vec![140; w * c], uv: vec![120; w * c / 2] };
+        let vung = vec![1u8; w * c / 4];
+        let cao = HinhVat { cac: vec![Khoi { dang: Dang::Hop, p: [9.0, 8.0, 0.0, 3.0, 3.0, 6.0], lech: 0.0, he: 1.0, lech_bong: 0.0, lech_cao: 0.0 }], ..hop() };
+        let ((h1, v1), (h2, v2)) = (cao.chuan(), hop().chuan());
+        let (xanh, vang) = ([90u8, 100, 100], [170, 60, 150]);
+        let mut s = SoVat::default();
+        // hai vật đứng riêng: nhớ dáng và màu
+        for (h, v, mau) in [(&h1, v1, xanh), (&h2, ViTri { x: 3.0, y: 20.0, ..v2 }, vang)] {
+            let (mut a, mut n) = (trong.clone(), vec![0u8; w * c]);
+            to(&mut a, &mut n, h, &v, &tt, mau, 1);
+            let m = MatNa::tu_nhan(&n, w, c, 1, 4).unwrap();
+            let mau = MauVat::hoc(&a, &m);
+            s.nhan_hinh(HinhVat { cac: h.dat(&v), ..hop() }, GocNhin::moi(tt, m, None), mau, 0.0);
+        }
+        // vật 2 biến mất rồi hiện ra phía sau vật 1, chỉ thò ra một phần
+        let sau = ViTri { x: 11.6, y: 13.0, z: 0.0, goc: v2.goc };
+        let khung = |s: &mut SoVat, co: bool, luc: f64| {
+            let (mut a, mut n) = (trong.clone(), vec![0u8; w * c]);
+            if co {
+                to(&mut a, &mut n, &h2, &sau, &tt, vang, 1);
+            }
+            to(&mut a, &mut n, &h1, &v1, &tt, xanh, 1);
+            let m = MatNa::tu_nhan(&n, w, c, 1, 0).unwrap();
+            let (x, y) = (m.x0 as usize / 2, m.y0 as usize / 2);
+            let ds = [Manh { vien: vec![], khung: Vung { x0: x, y0: y, x1: x + m.w / 2, y1: y + m.h / 2, n: m.dien_tich as usize / 4 }, cham_mep: false, da: 0.0 }];
+            s.cap_nhat(&Khung { go: (19.0, 26.0), ds: &ds, nhan: &n, anh: &a, vung: &vung, quanh: &[], ngoai: &[false], tt: &tt, luc, yen: &|_| 0 })
+        };
+        for i in 1..=12 {
+            khung(&mut s, false, i as f64 * 0.05);
+        }
+        assert_eq!(s.ds.iter().map(|v| v.so).collect::<Vec<_>>(), [1]);
+        let r = khung(&mut s, true, 0.65);
+        assert!(r.is_empty(), "{r:?}");
+        assert_eq!(s.ds.iter().map(|v| v.so).collect::<Vec<_>>(), [1, 2]);
+        let (a, b) = (s.ds[0].vt, s.ds[1].vt);
+        assert!((a.x - v1.x).hypot(a.y - v1.y) < 0.03, "{a:?}");
+        assert!((b.x - sau.x).hypot(b.y - sau.y) < 0.4 && b.z == 0.0, "{b:?} {sau:?}");
+    }
+
+    #[test]
+    fn vat_bi_lay_di_thi_bo_ca_khi_moi_thu_nam_yen() {
+        let tt = camera_thu();
+        let (h, v) = hop().chuan();
+        let (w, c) = (1640usize, 1232usize);
+        let anh = AnhYuv { w, h: c, y: vec![140; w * c], uv: vec![120; w * c / 2] };
+        let (nhan, vung) = (vec![0u8; w * c], vec![1u8; w * c / 4]);
+        let mut s = SoVat::default();
+        s.nhan_hinh(HinhVat { cac: h.dat(&v), ..hop() }, GocNhin::moi(tt, ve(&h, &v, &tt), None), MauVat::default(), 0.0);
+        // chỗ đó đã yên từ lâu, và những khung sau thì y như nhau
+        s.cap_nhat(&Khung { go: (19.0, 26.0), ds: &[], nhan: &nhan, anh: &anh, vung: &vung, quanh: &[], ngoai: &[], tt: &tt, luc: 0.1, yen: &|_| 50 });
+        assert!(!s.yen_ca());
+        (2..=5).for_each(|i| s.van_yen(i as f64 * 0.1));
+        assert!(s.ds.is_empty());
     }
 
     #[test]
@@ -946,7 +1212,7 @@ mod thu {
         let (anh, vung) = (AnhYuv { w: 1640, h: 1232, y: vec![90; 1640 * 1232], uv: vec![120; 1640 * 616] }, vec![1u8; 820 * 616]);
         let nhan = vec![0u8; 1640 * 1232];
         for i in 1..20 {
-            s.cap_nhat(&Khung { ds: &[], nhan: &nhan, anh: &anh, vung: &vung, ngoai: &[], tt: &tt, luc: i as f64 * 0.05, yen: &|_| 0 });
+            s.cap_nhat(&Khung { go: (19.0, 26.0), ds: &[], nhan: &nhan, anh: &anh, vung: &vung, quanh: &[], ngoai: &[], tt: &tt, luc: i as f64 * 0.05, yen: &|_| 0 });
         }
         assert!(s.ds.is_empty());
         let w = ViTri { x: v.x - 4.0, ..v };
