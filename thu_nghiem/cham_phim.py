@@ -5,6 +5,7 @@
     python3 thu_nghiem/cham_phim.py day --giu      # chấm lại nhật ký đã có, không chạy lại
 """
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,7 +14,7 @@ import numpy as np
 
 GOC = Path(__file__).resolve().parent.parent
 PHIM = GOC / "tam" / "phim"
-MAY = GOC / "rust" / "target" / "release" / "tam-go"
+MAY = os.environ.get("TAM_GO") or GOC / "rust" / "target" / "release" / "tam-go"      # TAM_GO: chấm một bản dịch khác
 # vật nào xoay bao nhiêu độ thì trông như cũ (0: tròn), và nửa chiều dài để đổi góc ra khoảng cách
 DOI_XUNG = {"hop_cao": 180, "hop_thap": 180, "lap_phuong": 90, "lon": 0, "nap_chai": 0, "pin_nam": 180}
 

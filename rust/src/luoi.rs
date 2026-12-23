@@ -421,6 +421,11 @@ pub struct Canh {
 /// Đo vị trí thật của đường kẻ ở từng cạnh ô, so với chỗ H dự đoán. Mỗi cạnh lấy 7 lát cắt ngang (tránh 2 đầu, nơi có đường kẻ khác cắt qua),
 /// tìm chỗ tối nhất tới phần lẻ của pixel.
 pub fn do_canh(a: &Xam, h: &M3, v: VungO, xa: f64) -> Vec<Canh> {
+    do_canh_ro(a, h, v, xa, |_, _| true).0
+}
+
+/// Như trên, chỉ đo những cạnh mà chỗ của nó được `ro` nhận. Kèm tổng số cạnh của vùng.
+fn do_canh_ro(a: &Xam, h: &M3, v: VungO, xa: f64, ro: impl Fn(f64, f64) -> bool) -> (Vec<Canh>, usize) {
     let mut ds: Vec<(f64, f64, usize)> = vec![];
     for y in v[2]..=v[3] {
         ds.extend((v[0]..v[1]).map(|x| (x as f64 + 0.5, y as f64, 0)));
@@ -428,7 +433,23 @@ pub fn do_canh(a: &Xam, h: &M3, v: VungO, xa: f64) -> Vec<Canh> {
     for y in v[2]..v[3] {
         ds.extend((v[0]..=v[1]).map(|x| (x as f64, y as f64 + 0.5, 1)));
     }
-    ds.par_iter().with_min_len(64).map(|&(x, y, d)| mot_canh(a, h, x, y, d, xa)).collect()
+    let tong = ds.len();
+    ds.retain(|t| {
+        let (p, q) = chieu(h, t.0, t.1);
+        ro(p, q)
+    });
+    (ds.par_iter().with_min_len(64).map(|&(x, y, d)| mot_canh(a, h, x, y, d, xa)).collect(), tong)
+}
+
+/// Trung vị của bảy hàng, tính cho mọi cột cùng lúc bằng mạng so sánh đổi chỗ.
+fn giua_bay<const S: usize>(mut p: [[f64; S]; 7]) -> [f64; S] {
+    for (a, b) in [(0, 5), (0, 3), (1, 6), (2, 4), (0, 1), (3, 5), (2, 6), (2, 3), (3, 6), (4, 5), (1, 4), (1, 3), (3, 4)] {
+        for i in 0..S {
+            let (u, v) = (p[a][i], p[b][i]);
+            (p[a][i], p[b][i]) = (if u < v { u } else { v }, if u < v { v } else { u });
+        }
+    }
+    p[3]
 }
 
 fn mot_canh(a: &Xam, h: &M3, x: f64, y: f64, d: usize, xa: f64) -> Canh {
@@ -456,7 +477,7 @@ fn mot_canh(a: &Xam, h: &M3, x: f64, y: f64, d: usize, xa: f64) -> Canh {
         }
     }
     // lát cắt trung vị: vết bẩn, bụi không ảnh hưởng
-    let c: [f64; S] = std::array::from_fn(|i| giua(&mut std::array::from_fn::<f64, MAU, _>(|m| v[m][i])));
+    let c = giua_bay(v);
     let (n0, n1) = (giua(&mut c[..4].to_vec()), giua(&mut c[S - 4..].to_vec()));
     let nen = n0.min(n1);
     let toi = c.map(|c| (nen - c).max(0.0));
@@ -719,9 +740,7 @@ pub enum Con {
 
 /// Xem lưới còn ở chỗ cũ không, chỉ xét những cạnh ô mà `ro` cho là đang nhìn rõ gỗ trống. Nhờ vậy tay hay vật che lưới không bị tưởng là lưới đã dời.
 pub fn con_do(a: &Xam, l: &Luoi, ro: impl Fn(f64, f64) -> bool) -> Con {
-    let mut m = do_canh(a, &l.h, [0, l.cot, 0, l.hang], 4.0);
-    let tong = m.len();
-    m.retain(|c| ro(c.p.0, c.p.1));
+    let (m, tong) = do_canh_ro(a, &l.h, [0, l.cot, 0, l.hang], 4.0, ro);
     if m.len() < tong / 10 {
         return Con::KhongRo;
     }
@@ -751,6 +770,15 @@ fn doi_goc(h: &M3, l: &Luoi) -> f64 {
 #[cfg(test)]
 mod thu {
     use super::*;
+
+    #[test]
+    fn mang_trung_vi_dung_voi_moi_dau_vao() {
+        // mạng so sánh đúng với mọi dãy 0/1 thì đúng với mọi dãy số
+        for k in 0..128u32 {
+            let p: [[f64; 1]; 7] = std::array::from_fn(|i| [(k >> i & 1) as f64]);
+            assert_eq!(giua_bay(p)[0], (k.count_ones() >= 4) as u32 as f64, "{k:07b}");
+        }
+    }
 
     /// Vẽ lưới 26 x 19 lên ảnh, nhìn xiên.
     fn ve(h: &M3, cot: i32, hang: i32) -> Xam {

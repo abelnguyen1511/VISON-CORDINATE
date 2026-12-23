@@ -19,7 +19,7 @@ use tam_go::mat_na::MatNa;
 use tam_go::meo::{KhuMeo, Lop, Meo};
 use tam_go::quanh_go::{QuanhGo, CHUA_BIET, CO_VAT, NEN};
 use tam_go::tach::{self, tai_nua, AnhYuv, DacTrung, Manh, Nguong};
-use tam_go::theo::{bong, Bong, ChuaRo, GocCu, Khung, MauVat, SoVat, TinhTrang, VatXuat};
+use tam_go::theo::{bong, doi_luoi, Bong, ChuaRo, GocCu, Khung, MauVat, SoVat, TinhTrang, VatXuat, ViTri};
 
 /// Vật nhỏ nhất, tính bằng pixel ở nửa độ phân giải.
 const NHO_NHAT: usize = 30;
@@ -146,8 +146,12 @@ impl May {
     pub fn chay(self: &Arc<May>, mut nguon: Box<dyn Nguon>, mut moi_khung: impl FnMut(&Arc<Xuat>)) {
         let (gui, nhan_viec) = sync_channel::<Viec>(1);
         let (tra, nhan_kq) = sync_channel::<KetQua>(64);
+        let (xong, cho_xong) = sync_channel::<()>(1);
         let m = self.clone();
-        let dung = std::thread::Builder::new().name("dung-hinh".into()).spawn(move || luong_dung(&m, nhan_viec, tra)).expect("không mở được luồng");
+        let dung = std::thread::Builder::new().name("dung-hinh".into()).spawn(move || luong_dung(&m, nhan_viec, tra, xong)).expect("không mở được luồng");
+        if nguon.doi_duoc() {
+            let _ = cho_xong.recv_timeout(Duration::from_secs(60));
+        }
         let mut stt = 0;
         while !self.dung.load(Ordering::Relaxed) {
             let r = GoTrong::doc_tot_nhat(&self.ch).and_then(|go| {
@@ -236,6 +240,8 @@ struct CanDung {
     so: Option<u32>,
     /// Các góc nhìn cũ của vật đó
     goc: Vec<GocCu>,
+    /// Dựng lại vật đã có: lúc giao việc thì nó đứng đâu, dáng cũ lệch bao nhiêu
+    cu: Option<(ViTri, f64)>,
 }
 
 struct Viec {
@@ -254,6 +260,7 @@ struct Dung {
     /// Dựng lại vật số mấy
     so: Option<u32>,
     chay: bool,
+    cu: Option<(ViTri, f64)>,
     kq: Vec<(GocNhin, HinhVat, MauVat)>,
 }
 
@@ -268,7 +275,7 @@ struct KetQua {
 }
 
 /// Luồng dựng hình 3D.
-fn luong_dung(may: &May, viec: Receiver<Viec>, tra: SyncSender<KetQua>) {
+fn luong_dung(may: &May, viec: Receiver<Viec>, tra: SyncSender<KetQua>, xong: SyncSender<()>) {
     let mut mang = may.ch.mang.as_ref().and_then(|t| match Mang::mo(t) {
         Ok(m) => Some(m),
         Err(e) => {
@@ -276,6 +283,11 @@ fn luong_dung(may: &May, viec: Receiver<Viec>, tra: SyncSender<KetQua>) {
             None
         }
     });
+    // lần đầu GPU còn phải chuẩn bị: chạy nháp một lần cho vật đầu tiên khỏi phải chờ
+    if let Some(m) = &mut mang {
+        let _ = m.chay(&AnhYuv { w: 64, h: 64, y: vec![128; 64 * 64], uv: vec![128; 64 * 32] }, [0.0, 0.0, 64.0, 64.0]);
+    }
+    let _ = xong.try_send(());
     // nhường CPU cho luồng hình
     let nhom = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("khop-{i}")).start_handler(|_| unsafe {
         libc::setpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as u32, 10);
@@ -369,7 +381,8 @@ fn dung(v: &Viec, mang: &mut Option<Mang>, tra: &SyncSender<KetQua>) -> bool {
         });
         let cd = CaiDat::default();
         let g = GocNhin::moi(c.tt, m, cao.as_deref());
-        let mut kq = if y.nghi { mot_khoi(g, cd, &mau).into_iter().collect() } else { tach_dung(g, cd, &mau) };
+        // vật đã biết mà đang chạy thì mép nhoè, khớp vừa vừa cũng lấy: `doi_dang` còn so với dáng cũ
+        let mut kq = if y.nghi { mot_khoi(g, cd, &mau, if y.so.is_some() { 7.0 } else { 2.0 }).into_iter().collect() } else { tach_dung(g, cd, &mau) };
         if kq.len() == 1 && !y.goc.is_empty() {
             // nhìn thêm từ các góc cũ: cùng một hình phải khớp mọi góc
             let (g, _) = kq.pop().unwrap();
@@ -387,7 +400,7 @@ fn dung(v: &Viec, mang: &mut Option<Mang>, tra: &SyncSender<KetQua>) -> bool {
     use rayon::prelude::*;
     let gui = |vat| tra.send(KetQua { stt: v.stt, canh: c.clone(), vat, ms_sau, ms_dung: t0.elapsed().as_secs_f64() * 1e3, co_sau: q.is_some() }).is_ok();
     v.can.par_iter().for_each(|y| {
-        gui(Some(Dung { khung: y.khung, so: y.so, chay: y.chay, kq: mot(y) }));
+        gui(Some(Dung { khung: y.khung, so: y.so, chay: y.chay, cu: y.cu, kq: mot(y) }));
     });
     gui(None)
 }
@@ -606,11 +619,14 @@ impl<'a> Vong<'a> {
     /// Nhận lưới mới trên ảnh a.
     fn dat(&mut self, l: Luoi, a: &AnhYuv, luc: f64) -> bool {
         let c = Arc::new(Canh::moi(l, &self.k, a, &self.go));
+        let nhe = self.canh.as_ref().is_some_and(|cu| cung_cho(cu, &c));
         if let Some(cu) = self.canh.take().or(self.canh_cu.take()) {
-            self.so.doi_the(&c.tu(&cu), luc);
+            self.so.doi_the(&c.tu(&cu), luc, nhe);
         }
         self.canh = Some(c);
-        self.quanh.quen();
+        if !nhe {
+            self.quanh.quen();
+        }
         self.da_thu.clear();
         (self.go_dong, self.yen, self.nghi, self.xem_luc) = (false, 0, None, luc);
         true
@@ -657,7 +673,12 @@ impl<'a> Vong<'a> {
                 self.quanh.cap_nhat(&self.sach, &canh.chuan.vung, &self.loc, &vat);
             }
             self.loai = self.ds.iter().map(|m| canh.xep(m)).collect();
-            let vao = if self.ds.iter().any(|m| m.cham_mep) { self.quanh.tho_vao(&biet) } else { vec![] };
+            let vao = if self.ds.iter().any(|m| m.cham_mep) {
+                let vat: Vec<_> = self.so.ds.iter().flat_map(|v| bong(&v.hinh, &v.vt, &canh.tt).into_iter().map(|d| (d, &v.mau))).collect();
+                self.quanh.tho_vao(&self.sach, &canh.chuan.vung, &vat)
+            } else {
+                vec![]
+            };
             self.loai = (0..self.ds.len()).map(|s| self.xep_lai(s, &canh, &dt, &biet, &vao)).collect();
             let ngoai: Vec<bool> = self.loai.iter().map(|l| *l != Loai::Vat).collect();
             self.do_ms(2, t.elapsed().as_secs_f64() * 1e3);
@@ -762,7 +783,8 @@ impl<'a> Vong<'a> {
         let la: Vec<u8> = (0..w * h).map(|k| (biet[k] == 0 && self.nhan[2 * (v.y0 + k / w) * c.w + 2 * (v.x0 + k % w)] == s as u8 + 1) as u8).collect();
         let (nh, vg) = danh_so(&co(&la, w, h, 1, 1), w, h, true);
         let Some((so, to)) = vg.iter().enumerate().max_by_key(|t| t.1.n) else { return Loai::Vat };
-        if to.n < 60.max(v.n / 25) {
+        // đã thấy nó nối liền với thứ thò vào thì một đầu ngón tay cũng tính
+        if to.n < if tay { 60 } else { 60.max(v.n / 25) } {
             return Loai::Vat;
         }
         let k = &c.chuan.khung;
@@ -775,7 +797,9 @@ impl<'a> Vong<'a> {
             let ngoai = |x: usize, y: usize| x >= hw || y >= c.h / 2 || c.chuan.vung[y * hw + x] == 0;
             mep += (x < 3 || y < 3 || ngoai(x - 3, y) || ngoai(x + 3, y) || ngoai(x, y - 3) || ngoai(x, y + 3)) as usize;
         }
-        if mep > 6 && (tay || da as f64 > 0.4 * to.n as f64) { Loai::Ngoai } else { cu }
+        // màu da mà không dính vật nào đã biết thì chưa chắc là tay, có khi là cái lon đỏ: để nguyên cách xếp lúc đầu
+        let rieng = la.iter().filter(|v| **v > 0).count() * 100 > 97 * v.n;
+        if mep > 6 && (tay || !rieng && da as f64 > 0.4 * to.n as f64) { Loai::Ngoai } else { cu }
     }
 
     /// Mọi khối quanh khung này đã yên mấy khung hình.
@@ -795,15 +819,31 @@ impl<'a> Vong<'a> {
             self.co_sau = kq.co_sau;
             self.do_ms(4, kq.ms_sau);
             self.do_ms(5, kq.ms_dung);
-            if !Arc::ptr_eq(&kq.canh, canh) {
+            // trong lúc dựng mà tấm gỗ đã dời thì bỏ, chỉ mới đo lại lưới thì đổi sang lưới mới
+            let m = canh.tu(&kq.canh);
+            if !Arc::ptr_eq(&kq.canh, canh) && !cung_cho(&kq.canh, canh) {
                 continue;
             }
-            if let Some(d) = kq.vat {
+            if let Some(mut d) = kq.vat {
+                if !Arc::ptr_eq(&kq.canh, canh) {
+                    d.kq = d.kq.into_iter().map(|(g, h, mau)| { let (h, g) = doi_luoi(h, g, &m); (g, h, mau) }).collect();
+                    d.cu.iter_mut().for_each(|c| c.0.doi(&m));
+                }
                 if d.chay {
-                    d.kq.into_iter().for_each(|(g, h, mau)| self.so.nho(h, g, mau, luc));
+                    for (g, h, mau) in d.kq {
+                        match d.so.zip(d.cu) {
+                            Some((so, cu)) => self.so.doi_dang(so, &cu, h, g, mau, luc, true),
+                            None => self.so.nho(h, g, mau, luc),
+                        }
+                    }
                     continue;
                 }
                 if (self.yen_quanh(&d.khung, 0) as u64) + 1 < self.stt - kq.stt {
+                    // chỗ đó đã động đậy. Vật chưa biết thì thôi; vật đã biết thì vẫn theo dấu nó được, chỉ cần dáng
+                    if let (Some(so), Some(cu), 1) = (d.so, d.cu, d.kq.len()) {
+                        let (g, h, mau) = d.kq.pop().unwrap();
+                        self.so.doi_dang(so, &cu, h, g, mau, luc, false);
+                    }
                     continue;
                 }
                 if !d.kq.is_empty() {
@@ -840,13 +880,13 @@ impl<'a> Vong<'a> {
         let cho = |k: &[i32; 4]| self.da_thu.iter().filter(|t| trung(&t.khung, k) > 0.7).any(|t| luc - t.luc < 0.5 * f64::from(1u32 << t.lan.min(6)));
         for c in &self.chua_ro {
             if !cho(&c.khung) && self.yen_quanh(&c.khung, 8) >= YEN {
-                can.push(CanDung { khung: c.khung, dinh: c.dinh, nghi: false, chay: false, so: None, goc: vec![] });
+                can.push(CanDung { khung: c.khung, dinh: c.dinh, nghi: false, chay: false, so: None, goc: vec![], cu: None });
             }
         }
         for (m, _) in self.ds.iter().zip(&self.loai).filter(|t| *t.1 == Loai::Nghi) {
             let k = [m.khung.x0, m.khung.y0, m.khung.x1, m.khung.y1].map(|t| 2 * t as i32);
             if !cho(&k) && self.yen_quanh(&k, 0) >= YEN {
-                can.push(CanDung { khung: k, dinh: false, nghi: true, chay: false, so: None, goc: vec![] });
+                can.push(CanDung { khung: k, dinh: false, nghi: true, chay: false, so: None, goc: vec![], cu: None });
             }
         }
         let mut biet = vec![];
@@ -854,10 +894,10 @@ impl<'a> Vong<'a> {
             let b = bong(&v.hinh, &v.vt, &canh.tt);
             let k = bao(&b);
             if v.can_dung || v.tinh_trang == TinhTrang::Yen && v.goc.iter().all(|g| g.lech(&canh.tt) > 0.17) {
-                if !cho(&k) && self.yen_quanh(&k, 8) >= YEN {
+                if !cho(&k) && self.yen_quanh(&k, if v.can_dung { 0 } else { 8 }) >= YEN {
                     // dáng cũ sai thì góc nhìn cũ cũng không dùng được
                     let goc = if v.can_dung { vec![] } else { v.goc.iter().filter(|_| v.lech < 0.15).cloned().collect() };
-                    can.push(CanDung { khung: k, dinh: false, nghi: false, chay: false, so: Some(v.so), goc });
+                    can.push(CanDung { khung: k, dinh: false, nghi: false, chay: false, so: Some(v.so), goc, cu: Some((v.vt, v.lech)) });
                 }
             }
             biet.push((v.so, b));
@@ -867,8 +907,15 @@ impl<'a> Vong<'a> {
             self.la_tu = luc;
         }
         if can.is_empty() && luc - self.la_tu > 0.6 && luc - self.la_dung > 1.0 {
-            can.extend(self.chua_ro.iter().filter(|c| !c.dinh).map(|c| CanDung { khung: c.khung, dinh: false, nghi: true, chay: true, so: None, goc: vec![] }));
+            can.extend(self.chua_ro.iter().filter(|c| !c.dinh).map(|c| CanDung { khung: c.khung, dinh: false, nghi: true, chay: true, so: None, goc: vec![], cu: None }));
             self.la_dung = luc;
+        }
+        // vật đã biết mà đi một đoạn mới lộ ra là dựng sai dáng (hộp nhìn thẳng mặt trông y như trụ nằm): dựng lại luôn, khỏi đợi nó dừng
+        if can.is_empty() && luc - self.la_dung > 1.0 {
+            can.extend(self.so.ds.iter().filter(|v| v.sai_dang()).map(|v| CanDung { khung: bao(&bong(&v.hinh, &v.vt, &canh.tt)), dinh: false, nghi: true, chay: true, so: Some(v.so), goc: vec![], cu: Some((v.vt, v.lech)) }));
+            if !can.is_empty() {
+                self.la_dung = luc;
+            }
         }
         if can.is_empty() {
             return;
@@ -991,6 +1038,11 @@ fn bao(b: &Bong) -> [i32; 4] {
         k = [k[0].min(p.0), k[1].min(p.1), k[2].max(p.0), k[3].max(p.1)];
     }
     [k[0] as i32, k[1] as i32, k[2] as i32 + 1, k[3] as i32 + 1]
+}
+
+/// Tấm gỗ vẫn nằm đúng chỗ đó, chỉ là lưới được đo lại, xê dịch không quá 2 pixel.
+fn cung_cho(a: &Canh, b: &Canh) -> bool {
+    (a.w, a.h, a.luoi.cot, a.luoi.hang) == (b.w, b.h, b.luoi.cot, b.luoi.hang) && xa(&a.luoi.h, &b.luoi.h, &b.luoi) < 3.0
 }
 
 /// Hai lưới lệch nhau nhiều nhất bao nhiêu pixel ở bốn góc.

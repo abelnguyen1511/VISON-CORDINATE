@@ -139,13 +139,13 @@ fn mau_giua(g: &GocNhin, nh: &[u8], so: u8, mau: Mau) -> [f32; 3] {
     })
 }
 
-/// Chỉ nhận khi một khối đơn khớp gần như hoàn toàn. Dùng cho mảng có thể là bàn tay: tay không giống khối nào cả.
-pub fn mot_khoi(g: GocNhin, cd: CaiDat, mau: Mau) -> Option<(GocNhin, HinhVat)> {
+/// Chỉ nhận khi một khối đơn khớp gần như hoàn toàn (bóng lệch dưới `hon` lần sai số mép). Dùng cho mảng có thể là bàn tay: tay không giống khối nào cả.
+pub fn mot_khoi(g: GocNhin, cd: CaiDat, mau: Mau, hon: f64) -> Option<(GocNhin, HinhVat)> {
     let goc = [g.voi_mau(mau)];
     let k = *khop(&goc, cd, &CAC_DANG).first()?;
     let [g] = goc;
     let h = HinhVat::don(k, g.m.sai(cd.sai_mep));
-    (h.lech_bong < 2.0).then_some((g, h))
+    (h.lech_bong < hon).then_some((g, h))
 }
 
 /// Dựng hình cho một mảng mặt nạ chưa biết là một vật hay nhiều vật che nhau. Trả về từng vật kèm góc nhìn riêng của nó.

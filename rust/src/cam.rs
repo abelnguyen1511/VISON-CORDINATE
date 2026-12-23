@@ -6,6 +6,7 @@ use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
 use std::io::Read;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use tam_go::hinh_hoc::M3;
 use tam_go::meo::Lop;
 
@@ -34,6 +35,10 @@ pub trait Nguon: Send {
     /// Chờ khung kế tiếp rồi gọi `f(Y, UV, lúc chụp)`. Ok(false): hết hình.
     fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String>;
     fn dong(&mut self);
+    /// Hình ghi sẵn thì đợi được: nạp xong mạng đo độ sâu rồi mới phát, để chạy lần nào cũng ra kết quả như nhau.
+    fn doi_duoc(&self) -> bool {
+        false
+    }
 }
 
 /// Chương trình khác đang giữ camera CSI: (pid, lệnh).
@@ -204,7 +209,7 @@ fn doc_mo_ta(t: &Path) -> Result<((usize, usize), f64, Option<DaThang>), String>
 }
 
 /// Khung mới nhất vừa tới qua ống, và đã hết hình chưa.
-type HopThu = std::sync::Arc<(std::sync::Mutex<(Option<(f64, Vec<u8>)>, bool)>, std::sync::Condvar)>;
+type HopThu = Arc<(Mutex<(Option<(f64, Vec<u8>)>, bool)>, std::sync::Condvar)>;
 
 /// Nhận hình từ chương trình khác (bộ mô phỏng, trình phát) qua đầu vào chuẩn. Mỗi khung: f64 giờ chụp (CLOCK_MONOTONIC; 0 là ngay lúc nhận) rồi tới
 /// ảnh NV12 đúng cỡ ghi trong `mo_ta.json`. Như camera thật: xử lý không kịp thì chỉ giữ khung mới nhất.
@@ -265,8 +270,8 @@ impl Nguon for TuOng {
 /// Như camera thật: máy xử lý không kịp thì những khung đã trôi qua bị bỏ.
 pub struct Tep {
     thu_muc: std::path::PathBuf,
-    /// Lúc phát khung đầu tiên (CLOCK_MONOTONIC)
-    goc: f64,
+    /// Lúc phát khung đầu tiên (CLOCK_MONOTONIC), 0 là chưa phát
+    pub goc: Arc<Mutex<f64>>,
     lap: bool,
     tep: Option<std::fs::File>,
     co: (usize, usize),
@@ -276,8 +281,8 @@ pub struct Tep {
 }
 
 impl Tep {
-    pub fn moi(thu_muc: &Path, goc: f64, lap: bool) -> Tep {
-        Tep { thu_muc: thu_muc.into(), goc, lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, dem: vec![] }
+    pub fn moi(thu_muc: &Path, lap: bool) -> Tep {
+        Tep { thu_muc: thu_muc.into(), goc: Arc::default(), lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, dem: vec![] }
     }
 }
 
@@ -288,21 +293,26 @@ impl Nguon for Tep {
         let t = self.thu_muc.join("hinh.nv12");
         self.tep = Some(std::fs::File::open(&t).map_err(|e| format!("{}: {e}", t.display()))?);
         self.dem = vec![0; self.co.0 * self.co.1 * 3 / 2];
+        let mut g = self.goc.lock().unwrap();
+        if *g == 0.0 {
+            *g = bay_gio() + 0.1;
+        }
         Ok(thang)
     }
 
     fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
         use std::os::unix::fs::FileExt;
+        let goc = *self.goc.lock().unwrap();
         let t = self.tep.as_ref().ok_or("chưa mở")?;
         let co = self.dem.len().max(1) as u64;
         let n = t.metadata().map_err(|e| e.to_string())?.len() / co;
         // khung mới nhất camera đã chụp xong, tính tới lúc này
-        self.stt = self.stt.max(((bay_gio() - self.goc) * self.fps).max(0.0) as u64);
+        self.stt = self.stt.max(((bay_gio() - goc) * self.fps).max(0.0) as u64);
         if n == 0 || (!self.lap && self.stt >= n) {
             return Ok(false);
         }
         t.read_exact_at(&mut self.dem, self.stt % n * co).map_err(|e| e.to_string())?;
-        let luc = self.goc + self.stt as f64 / self.fps;
+        let luc = goc + self.stt as f64 / self.fps;
         self.stt += 1;
         std::thread::sleep(std::time::Duration::from_secs_f64((luc - bay_gio()).max(0.0)));
         let (w, h) = self.co;
@@ -313,6 +323,10 @@ impl Nguon for Tep {
 
     fn dong(&mut self) {
         self.tep = None;
+    }
+
+    fn doi_duoc(&self) -> bool {
+        true
     }
 }
 

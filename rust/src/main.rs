@@ -139,13 +139,15 @@ fn chay() -> Result<(), String> {
     let dl = goc.join("du_lieu");
     let (k, d) = thong_so(&dl.join("cam.json"), c.cam)?;
     let luoi_2d = dl.join(format!("luoi_cam{}.json", c.cam));
-    // phát lại thì đợi một chút cho mạng đo độ sâu nạp xong
-    let bat_dau = cam::bay_gio() + 2.5;
+    // phát lại: lúc bắt đầu phát, để đối chiếu nhật ký với đáp án
+    let mut bat_dau = None;
     // (nguồn hình, tên để hiện trên trang web, giờ chụp là giờ thật của máy này nên tính được độ trễ)
     let (mut nguon, ten, gio_that): (Box<dyn cam::Nguon>, String, bool) = if let Some(u) = &c.xem_ke {
         (Box::new(cam::XemKe::moi(u.clone(), luoi_2d.clone(), k)), format!("cam {} (xem ké)", c.cam), false)
     } else if let Some(t) = &c.tep {
-        (Box::new(cam::Tep::moi(t, bat_dau, c.lap)), "đoạn đã ghi".into(), false)
+        let n = cam::Tep::moi(t, c.lap);
+        bat_dau = Some(n.goc.clone());
+        (Box::new(n), "đoạn đã ghi".into(), false)
     } else if let Some(t) = &c.ong {
         (Box::new(cam::TuOng::moi(t)), "chương trình khác gửi tới".into(), true)
     } else {
@@ -170,11 +172,18 @@ fn chay() -> Result<(), String> {
     let mut nhat_ky = None;
     if let Some(t) = &c.nhat_ky {
         let mut f = std::io::BufWriter::new(std::fs::File::create(t).map_err(|e| format!("{}: {e}", t.display()))?);
-        if c.tep.is_some() {
-            writeln!(f, "{}", serde_json::json!({"bat_dau": bat_dau})).map_err(|e| e.to_string())?;
-        }
         let (gui, nhan) = std::sync::mpsc::channel::<Arc<Xuat>>();
-        nhat_ky = Some((gui, std::thread::spawn(move || nhan.iter().try_for_each(|x| writeln!(f, "{}", dong_nhat_ky(&x))).and_then(|_| f.flush()))));
+        let bat_dau = bat_dau.take();
+        nhat_ky = Some((gui, std::thread::spawn(move || -> std::io::Result<()> {
+            let mut bat_dau = bat_dau;
+            for x in nhan {
+                if let Some(g) = bat_dau.take() {
+                    writeln!(f, "{}", serde_json::json!({"bat_dau": *g.lock().unwrap()}))?;
+                }
+                writeln!(f, "{}", dong_nhat_ky(&x))?;
+            }
+            f.flush()
+        })));
     }
     unsafe {
         for s in [libc::SIGINT, libc::SIGTERM] {

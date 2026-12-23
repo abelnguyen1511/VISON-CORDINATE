@@ -145,7 +145,7 @@ impl GoTrong {
 
 /// Ảnh xám 0..255 cho phần tìm lưới (camera gửi dải hẹp 16..235).
 pub fn xam(a: &AnhYuv) -> Xam {
-    Xam { w: a.w, h: a.h, d: a.y.iter().map(|y| (*y as f32 - 16.0) * (255.0 / 219.0)).collect() }
+    Xam { w: a.w, h: a.h, d: a.y.par_iter().with_min_len(1 << 16).map(|y| (*y as f32 - 16.0) * (255.0 / 219.0)).collect() }
 }
 
 /// Khung cắt quanh tấm gỗ trên ảnh trọn khung: x0, y0, rộng, cao. Phía sau chừa đủ chỗ cho vật cao 13 ô đứng sát mép xa.
