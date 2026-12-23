@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv*/
+
+# Rust
+target/
+
+# Vị trí lưới của máy đang chạy: máy tự ghi lại mỗi khi tấm gỗ bị xê dịch
+du_lieu/luoi_cam*.json
+
+# Ảnh chụp nguyên khung có thể lọt người và màn hình: không bao giờ đưa vào git
+du_lieu/rieng/
+*.npz
+
+# Tạm
+/tam/
+*.log
