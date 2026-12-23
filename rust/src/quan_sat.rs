@@ -1097,6 +1097,26 @@ mod thu {
         assert_eq!(b.dac_ta()["vec"][3]["lay"], "vi_tri");
     }
 
+    /// Mọi hồ sơ mẫu đi kèm đều phải nạp được và ra số hữu hạn.
+    #[test]
+    fn ho_so_mau_deu_chay() {
+        let tt = camera_thu();
+        let ds = [vat(1, Dang::Hop, [11.5, 9.0, 0.3, 4.0, 2.0, 3.0]), vat(2, Dang::Tru, [5.0, 17.0, 1.5, 6.0, 0.0, 0.0])];
+        let mut n = 0;
+        for e in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../ho_so")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")) {
+            let mut b = BoQuanSat::moi(HoSo::doc(&e.path()).unwrap()).unwrap();
+            let c = canh(&ds, &tt);
+            let ngoi = b.lap(&c, 1.0);
+            b.lap_day(&c, &ngoi);
+            assert_eq!(b.nhanh.f32("so_vat")[0], 2.0);
+            for t in ["vec", "vi_tri", "quat", "sai_so"] {
+                assert!(b.nhanh.f32(t).iter().all(|v| v.is_finite()), "{t} {:?}", e.path());
+            }
+            n += 1;
+        }
+        assert!(n >= 6);
+    }
+
     #[test]
     fn sai_so_theo_huong_nhin() {
         // camera thử nhìn dọc trục y: xa gần (y) phải kém chắc hơn trái phải (x), xoay trục AI đi 90 độ thì hai số đổi chỗ

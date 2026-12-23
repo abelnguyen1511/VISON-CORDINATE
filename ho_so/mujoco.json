@@ -1,0 +1,19 @@
+{
+  "ten": "mujoco",
+  "ghi_chu": "MuJoCo, dm_control, MuJoCo Playground: như qpos và qvel của khớp free (vị trí, quaternion w x y z, vận tốc dài, vận tốc góc), mét. Vật gần gốc nhất đứng đầu. Cảnh đầy đủ để nạp thẳng vào MuJoCo: /api/canh.xml",
+  "he_truc": {"goc": "giua", "dich": [0, 0, 0], "xoay_do": 0, "truc": ["x", "y", "z"], "don_vi_m": 1, "quat": "wxyz"},
+  "so_vat": 1,
+  "thu_tu": "gan",
+  "moc": [0, 0, 0],
+  "tan_so": 50,
+  "du_doan": true,
+  "vec": {
+    "xep": "theo_vat",
+    "muc": [
+      {"lay": "vi_tri"},
+      {"lay": "quat"},
+      {"lay": "van_toc"},
+      {"lay": "van_toc_goc"}
+    ]
+  }
+}

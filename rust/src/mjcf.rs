@@ -84,7 +84,9 @@ pub fn canh(b: &mut BoQuanSat, c: &CanhVao) -> String {
     // camera của MuJoCo nhìn theo -z, trục y hướng lên
     let r = chuyen_vi(&c.tt.r);
     let truc = |i: usize, d: f64| he.huong(&nhan_v(&r, &std::array::from_fn(|j| if i == j { d } else { 0.0 })));
-    let goc_nhin = 2.0 * (0.5 * c.co_anh.1 as f64 / c.tt.k[4]).atan().to_degrees();
+    // tâm ảnh lệch khỏi giữa vì ảnh đã cắt: khai đủ thông số thì ảnh MuJoCo vẽ ra trùng từng pixel với ảnh camera
+    let (w, h, k) = (c.co_anh.0 as f64, c.co_anh.1 as f64, &c.tt.k);
+    let trong = format!(r#"resolution="{w} {h}" sensorsize="{} {}" focalpixel="{}" principalpixel="{}""#, w * 1e-6, h * 1e-6, so(&[k[0], k[4]]), so(&[w / 2.0 - k[2] - 0.5, h / 2.0 - k[5] - 0.5]));
     let go = he.diem(&[c.go.0 / 2.0, c.go.1 / 2.0, -0.5], c.go);
     format!(
         r#"<mujoco model="tam_go">
@@ -97,11 +99,42 @@ pub fn canh(b: &mut BoQuanSat, c: &CanhVao) -> String {
 {luoi}  </asset>
   <worldbody>
     <light pos="{} 1.5" dir="0 0 -1"/>
-    <camera name="cam" pos="{}" xyaxes="{} {}" fovy="{goc_nhin:.4}"/>
+    <camera name="cam" pos="{}" xyaxes="{} {}" {trong}/>
     <geom name="go" type="box" size="{}" pos="{}" quat="{}" rgba="0.62 0.5 0.36 1"/>
 {vat}  </worldbody>
 </mujoco>
 "#,
         so(&go[..2]), so(&he.diem(&c.tt.tam(), c.go)), so(&truc(0, 1.0)), so(&truc(1, -1.0)), so(&[(c.go.0 / 2.0 + 0.7) * 0.01, (c.go.1 / 2.0 + 0.7) * 0.01, 0.005]), so(&go), so(&quay(he.xoay)),
     )
+}
+
+#[cfg(test)]
+mod thu {
+    use super::*;
+    use crate::hinh_vat::HinhVat;
+    use crate::khop::camera_thu;
+    use crate::theo::{TinhTrang, VatXuat};
+
+    /// Mỗi dáng một vật, thêm một vật ghép. Ghi ra target/thu_mjcf.xml để thu_nghiem/thu_mujoco.py nạp thử bằng MuJoCo thật.
+    #[test]
+    fn du_moi_dang() {
+        let k = |dang, p: [f64; 6]| Khoi { dang, p, lech: 0.0, he: 1.0, lech_bong: 0.0, lech_cao: 0.0 };
+        let cac = [
+            vec![k(Dang::Hop, [3.0, 3.0, 0.4, 3.0, 2.0, 2.5])], vec![k(Dang::Tru, [8.0, 3.0, 1.2, 4.0, 0.0, 0.0])], vec![k(Dang::Cau, [13.0, 3.0, 1.5, 0.0, 0.0, 0.0])],
+            vec![k(Dang::BauDuc, [3.0, 9.0, 0.3, 4.0, 2.5, 2.0])], vec![k(Dang::Nam, [8.0, 9.0, 0.7, 4.0, 0.8, 0.0])], vec![k(Dang::Non, [13.0, 9.0, 1.6, 0.8, 3.0, 0.0])],
+            vec![k(Dang::Vom, [3.0, 15.0, 0.2, 4.0, 3.0, 2.0])], vec![k(Dang::Coc, [8.0, 15.0, 1.8, 4.0, 0.0, 0.0])], vec![k(Dang::Vong, [13.0, 15.0, 2.0, 1.0, 1.2, 0.0])],
+            vec![k(Dang::Nem, [3.0, 21.0, 0.5, 4.0, 2.5, 2.0])], vec![k(Dang::Hop, [9.0, 21.0, 0.0, 4.0, 2.0, 1.5]), k(Dang::Tru, [12.0, 21.0, 1.0, 3.0, 0.0, 0.0])],
+        ];
+        let vat: Vec<VatXuat> = cac.into_iter().enumerate().map(|(i, cac)| {
+            let (hinh, vt) = HinhVat { cac, lech: 0.0, lech_bong: 0.0, he: 1.0 }.chuan();
+            VatXuat { so: i as u32 + 1, ban: i as u32 + 1, hinh, vt, v: [0.0; 4], tinh_trang: TinhTrang::Yen, tu: 0.0, do_luc: 1.0, lech: 0.02, mau: [120.0, 100.0, 150.0], so_goc: 1, chan_ro: 1.0 }
+        }).collect();
+        let tt = camera_thu();
+        let mut b = BoQuanSat::moi(HoSo::tu_json(serde_json::json!({"so_vat": 16})).unwrap()).unwrap();
+        let x = canh(&mut b, &CanhVao { khung: 1, luc: 1.0, vat: &vat, tay: &[], hop_le: true, tt: &tt, co_anh: (1162, 700), go: (19.0, 26.0) });
+        assert_eq!((x.matches("<body").count(), x.matches("<mesh").count(), x.matches("NaN").count()), (11, 3, 0));
+        let bong: Vec<_> = vat.iter().map(|v| crate::theo::bong(&v.hinh, &v.vt, &tt)).collect();
+        let _ = std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/thu_mjcf.json"), serde_json::json!({"anh": [1162, 700], "bong": bong}).to_string());
+        let _ = std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/target/thu_mjcf.xml"), x);
+    }
 }

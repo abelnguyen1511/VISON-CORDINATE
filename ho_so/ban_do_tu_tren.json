@@ -1,0 +1,12 @@
+{
+  "ten": "ban_do_tu_tren",
+  "ghi_chu": "AI ăn ảnh độ cao nhìn thẳng từ trên xuống, kiểu Transporter và các mạng gắp thả: 64 x 96 ô, mỗi ô 3,125 mm (đúng cỡ ô của Transporter, tấm gỗ nhỏ hơn bàn của họ), kèm ảnh số thứ tự vật và góc xoay. Thêm một camera ảo nhìn từ trên xuống có ảnh sâu, ảnh vật, ảnh màu.",
+  "he_truc": {"goc": "giua", "dich": [0, 0, 0], "xoay_do": 0, "truc": ["x", "y", "z"], "don_vi_m": 1, "quat": "wxyz"},
+  "so_vat": 8,
+  "tan_so": 30,
+  "du_doan": false,
+  "ban_do": {"o": [64, 96], "buoc_mm": 3.125},
+  "camera_ao": [
+    {"ten": "tren", "rong": 128, "cao": 128, "goc_nhin_do": 40, "tu": [0, -0.001, 0.45], "nhin": [0, 0, 0], "mau": true}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "ten": "unity",
+  "ghi_chu": "Unity ML-Agents: mét, y lên, z tới trước, hệ bàn tay trái, quaternion x y z w. Trục riêng của vật cũng đổi tên theo: kich_thuoc là (ngang, cao, sâu).",
+  "he_truc": {"goc": "giua", "dich": [0, 0, 0], "xoay_do": 0, "truc": ["x", "z", "y"], "don_vi_m": 1, "quat": "xyzw"},
+  "so_vat": 8,
+  "thu_tu": "giu_cho",
+  "tan_so": 50,
+  "du_doan": true,
+  "vec": {
+    "xep": "theo_vat",
+    "muc": [
+      {"lay": "mat_na"},
+      {"lay": "vi_tri", "chia": [0.1, 0.1, 0.13], "chan_sau": 1.5},
+      {"lay": "quat"},
+      {"lay": "kich_thuoc", "chia": 0.1},
+      {"lay": "van_toc", "chia": 0.5, "chan_sau": 1}
+    ]
+  }
+}

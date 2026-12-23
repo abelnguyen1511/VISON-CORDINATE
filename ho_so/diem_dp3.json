@@ -1,0 +1,9 @@
+{
+  "ten": "diem_dp3",
+  "ghi_chu": "AI ăn đám mây điểm kiểu 3D Diffusion Policy: 1024 điểm x y z (mét) trên phần bề mặt camera nhìn thấy, đã bỏ mặt gỗ và nền, rải đều, không cần chạy lại phép lấy mẫu xa nhất. Muốn cả mặt khuất: kieu be_mat. Muốn 512 điểm: sửa so.",
+  "he_truc": {"goc": "giua", "dich": [0, 0, 0], "xoay_do": 0, "truc": ["x", "y", "z"], "don_vi_m": 1, "quat": "wxyz"},
+  "so_vat": 8,
+  "tan_so": 30,
+  "du_doan": true,
+  "diem": {"so": 1024, "kieu": "nhin_thay"}
+}

@@ -1,0 +1,20 @@
+{
+  "ten": "isaac_lab_3",
+  "ghi_chu": "Isaac Lab 3 (Newton): mét, z lên, quaternion x y z w. Vector xếp theo từng mục như ObservationManager: hết vi_tri của mọi vật rồi mới tới quat. Sửa dich và xoay_do thành chỗ đặt tấm gỗ nhìn từ chân robot. Bản Isaac Lab 2 trở về trước: đổi quat thành wxyz.",
+  "he_truc": {"goc": "giua", "dich": [0.5, 0, 0], "xoay_do": -90, "truc": ["x", "y", "z"], "don_vi_m": 1, "quat": "xyzw"},
+  "so_vat": 3,
+  "thu_tu": "giu_cho",
+  "tan_so": 50,
+  "du_doan": true,
+  "vec": {
+    "xep": "theo_muc",
+    "muc": [
+      {"lay": "mat_na"},
+      {"lay": "vi_tri"},
+      {"lay": "quat"},
+      {"lay": "kich_thuoc"},
+      {"lay": "van_toc", "chan": 2},
+      {"lay": "van_toc_goc", "chan": 10}
+    ]
+  }
+}
