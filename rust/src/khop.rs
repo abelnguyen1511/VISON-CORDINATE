@@ -484,10 +484,29 @@ impl San {
 impl Khoi {
     /// Đa giác bóng của khối trên ảnh của góc nhìn g.
     pub fn bong(&self, g: &GocNhin) -> Vec<(f64, f64)> {
+        self.bong_tt(&g.tt, &g.o)
+    }
+
+    /// Đa giác bóng nhìn từ camera có tư thế tt, tâm o.
+    pub fn bong_tt(&self, tt: &TuThe, o: &V3) -> Vec<(f64, f64)> {
         let mut d = Vec::with_capacity(2 * VONG);
-        self.diem(&g.o, &mut d);
-        let mut q: Vec<(f64, f64)> = d.iter().map(|p| g.tt.chieu3(p)).map(|p| (p.0, p.1)).collect();
+        self.diem(o, &mut d);
+        let mut q: Vec<(f64, f64)> = d.iter().map(|p| tt.chieu3(p)).map(|p| (p.0, p.1)).collect();
         bao_loi(&mut q)
+    }
+
+    /// Chỗ nhìn lọt qua lỗ của vòng thấy mặt gỗ: phần chung của miệng trên và miệng dưới.
+    pub fn bong_lo(&self, tt: &TuThe) -> Vec<(f64, f64)> {
+        let mieng = |z: f64| -> Vec<(f64, f64)> {
+            let mut q = vong().iter().map(|(c, s)| tt.chieu3(&[self.p[0] + self.p[4] * c, self.p[1] + self.p[4] * s, z])).map(|t| (t.0, t.1)).collect();
+            bao_loi(&mut q)
+        };
+        giao_loi(&mieng(self.p[3]), &mieng(0.0))
+    }
+
+    /// Dáng này có góc xoay không (vị trí của nó trong bộ tham số).
+    pub fn co_goc(&self) -> bool {
+        matches!(self.dang, Dang::Hop | Dang::BauDuc | Dang::Nam | Dang::Vom | Dang::Nem)
     }
 }
 
@@ -534,12 +553,7 @@ impl<'a> Cham<'a> {
             let (chung, ro) = if let Some(s) = san {
                 g.m.trung_hop(&dg, &s.dg)
             } else if dang == Dang::Vong {
-                // nhìn thấy mặt gỗ qua lỗ: chỗ miệng trên và miệng dưới của lỗ chồng lên nhau
-                let mieng = |z: f64| -> Vec<(f64, f64)> {
-                    let mut q = vong().iter().map(|(c, s)| g.tt.chieu3(&[k.p[0] + k.p[4] * c, k.p[1] + k.p[4] * s, z])).map(|t| (t.0, t.1)).collect();
-                    bao_loi(&mut q)
-                };
-                let ((a, b), (c, d)) = (g.m.trung(&dg), g.m.trung(&giao_loi(&mieng(k.p[3]), &mieng(0.0))));
+                let ((a, b), (c, d)) = (g.m.trung(&dg), g.m.trung(&k.bong_lo(&g.tt)));
                 // không thấy lỗ thì nó là trụ đặc, không phải vòng: phạt tăng dần để còn dò ngược lại được
                 let thieu = 1.0 - (c + d) / (0.01 * g.m.dien_tich);
                 if thieu > 0.0 {
@@ -591,6 +605,10 @@ impl<'a> Cham<'a> {
         e += 4.0 * ngoai;
         if matches!(dang, Dang::BauDuc | Dang::Vom) {
             e += self.cd.tron * (k.p[3] / k.p[4]).ln().powi(2);
+        }
+        if dang == Dang::Nam {
+            // đĩa mỏng dựng trên cạnh cho cùng một bóng với quả cầu, nhưng ngoài đời nó không tự đứng được
+            e += 5.0 * (0.8 - 0.5 * k.p[3] / k.p[4]).max(0.0);
         }
         (e, he_ra, bong / self.goc.len() as f64, cao / self.goc.len() as f64)
     }

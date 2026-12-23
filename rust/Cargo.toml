@@ -1,15 +1,35 @@
 [package]
 name = "tam-go"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Toạ độ và mặt nạ 3D của vật trên tấm gỗ có lưới, nhìn bằng một camera"
+default-run = "tam-go"
 
 [lib]
 name = "tam_go"
 crate-type = ["rlib", "cdylib"]
 
+[[bin]]
+name = "tam-go"
+path = "src/main.rs"
+required-features = ["may"]
+
+[features]
+default = ["may"]
+# Chương trình chính: cần GStreamer, CUDA, TensorRT. Tắt đi (--no-default-features) thì chỉ dựng phần lõi.
+may = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video", "dep:cc"]
+
 [dependencies]
 rayon = "1.10"
+serde_json = "1"
+png = "0.17"
+libc = "0.2"
+gstreamer = { version = "0.23", optional = true }
+gstreamer-app = { version = "0.23", optional = true }
+gstreamer-video = { version = "0.23", optional = true }
+
+[build-dependencies]
+cc = { version = "1", optional = true }
 
 [profile.release]
 opt-level = 3

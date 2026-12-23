@@ -1,0 +1,253 @@
+//! Các nguồn hình: camera CSI, hình của chương trình 2D đang chạy (xem ké, không giành camera), và tệp đã ghi để chấm thử.
+use gstreamer as gst;
+use gstreamer::prelude::*;
+use gstreamer_app as gst_app;
+use gstreamer_video as gst_video;
+use gstreamer_video::prelude::*;
+use std::io::Read;
+use std::path::Path;
+use tam_go::hinh_hoc::M3;
+use tam_go::meo::Lop;
+
+pub const RONG: usize = 1640;
+pub const CAO: usize = 1232;
+
+/// Đồng hồ CLOCK_MONOTONIC, giây: cùng đồng hồ với time.monotonic() của Python.
+pub fn bay_gio() -> f64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as f64 + t.tv_nsec as f64 * 1e-9
+}
+
+/// Hình đã khử méo và cắt sẵn thì kèm lưới và ma trận camera của phần cắt.
+#[derive(Clone, Debug)]
+pub struct DaThang {
+    pub h: M3,
+    pub k: M3,
+    pub cot: i32,
+    pub hang: i32,
+}
+
+pub trait Nguon: Send {
+    /// Mở nguồn. Trả về Some nếu hình đã khử méo sẵn.
+    fn mo(&mut self) -> Result<Option<DaThang>, String>;
+    /// Chờ khung kế tiếp rồi gọi `f(Y, UV, lúc chụp)`. Ok(false): hết hình.
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String>;
+    fn dong(&mut self);
+}
+
+/// Chương trình khác đang giữ camera CSI: (pid, lệnh).
+pub fn ai_giu_camera() -> Option<(u32, String)> {
+    let minh = std::process::id();
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|p| {
+        let pid: u32 = p.file_name().to_str()?.parse().ok()?;
+        if pid == minh || !std::fs::read_to_string(p.path().join("maps")).ok()?.contains("nvarguscamerasrc") {
+            return None;
+        }
+        let l = std::fs::read(p.path().join("cmdline")).ok()?;
+        Some((pid, String::from_utf8_lossy(&l).replace('\0', " ").trim().to_string()))
+    })
+}
+
+struct Ong {
+    ong: gst::Pipeline,
+    ra: gst_app::AppSink,
+}
+
+impl Ong {
+    fn mo(lenh: &str) -> Result<Ong, String> {
+        gst::init().map_err(|e| e.to_string())?;
+        let ong = gst::parse::launch(lenh).map_err(|e| e.to_string())?.downcast::<gst::Pipeline>().map_err(|_| "không dựng được đường ống hình")?;
+        let ra = ong.by_name("ra").and_then(|e| e.downcast::<gst_app::AppSink>().ok()).ok_or("thiếu đầu ra")?;
+        ong.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
+        Ok(Ong { ong, ra })
+    }
+
+    /// thoi: lấy lúc chụp theo dấu thời gian của khung (camera), không thì lấy lúc nhận được.
+    fn lay(&self, thoi: bool, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        let Some(m) = self.ra.try_pull_sample(gst::ClockTime::from_seconds(5)) else {
+            let loi = self.ong.bus().and_then(|b| b.pop_filtered(&[gst::MessageType::Error])).and_then(|m| match m.view() {
+                gst::MessageView::Error(e) => Some(e.error().to_string()),
+                _ => None,
+            });
+            return Err(loi.unwrap_or_else(|| "quá 5 giây không có ảnh".into()));
+        };
+        let nhan = bay_gio();
+        let (b, c) = (m.buffer().ok_or("khung rỗng")?, m.caps().ok_or("khung rỗng")?);
+        let tt = gst_video::VideoInfo::from_caps(c).map_err(|e| e.to_string())?;
+        let v = gst_video::VideoFrameRef::from_buffer_ref_readable(b, &tt).map_err(|e| e.to_string())?;
+        let (w, h) = (tt.width() as usize, tt.height() as usize);
+        let y = Lop { d: v.plane_data(0).map_err(|e| e.to_string())?, w, h, buoc: v.plane_stride()[0] as usize };
+        let uv = Lop { d: v.plane_data(1).map_err(|e| e.to_string())?, w: w / 2, h: h / 2, buoc: v.plane_stride()[1] as usize };
+        let luc = match (thoi, b.pts(), self.ong.base_time(), self.ong.clock()) {
+            (true, Some(p), Some(goc), Some(dh)) => {
+                // tuổi của khung tính theo đồng hồ của đường ống
+                let tuoi = dh.time().map_or(0.0, |t| t.nseconds() as f64 - (goc.nseconds() + p.nseconds()) as f64) * 1e-9;
+                if (0.0..1.0).contains(&tuoi) { bay_gio() - tuoi } else { nhan }
+            }
+            _ => nhan,
+        };
+        f(y, uv, luc);
+        Ok(true)
+    }
+}
+
+impl Drop for Ong {
+    fn drop(&mut self) {
+        let _ = self.ong.set_state(gst::State::Null);
+    }
+}
+
+/// Camera CSI (IMX219) ở chế độ 1640x1232, trọn góc nhìn.
+pub struct CamCsi {
+    pub so: i32,
+    pub fps: i32,
+    ong: Option<Ong>,
+}
+
+impl CamCsi {
+    pub fn moi(so: i32, fps: i32) -> CamCsi {
+        CamCsi { so, fps, ong: None }
+    }
+}
+
+impl Nguon for CamCsi {
+    fn mo(&mut self) -> Result<Option<DaThang>, String> {
+        if let Some((pid, lenh)) = ai_giu_camera() {
+            return Err(format!("Camera đang được chương trình khác dùng: {lenh} (PID {pid}). Dừng nó thì ở đây tự chạy tiếp"));
+        }
+        self.ong = Some(Ong::mo(&format!(
+            "nvarguscamerasrc sensor-id={} ee-mode=0 tnr-mode=1 ! video/x-raw(memory:NVMM),width={RONG},height={CAO},framerate={}/1 ! \
+             nvvidconv ! video/x-raw,format=NV12 ! appsink name=ra max-buffers=1 drop=true sync=false",
+            self.so, self.fps
+        ))?);
+        Ok(None)
+    }
+
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        self.ong.as_ref().ok_or("camera chưa mở")?.lay(true, f)
+    }
+
+    fn dong(&mut self) {
+        self.ong = None;
+    }
+}
+
+/// Lấy JSON từ một địa chỉ http://máy:cổng/đường.
+pub fn tai_json(url: &str) -> Result<serde_json::Value, String> {
+    let r = url.strip_prefix("http://").ok_or("địa chỉ phải bắt đầu bằng http://")?;
+    let (may, duong) = r.split_once('/').unwrap_or((r, ""));
+    let mut s = std::net::TcpStream::connect(may).map_err(|e| format!("không nối được {may}: {e}"))?;
+    s.set_read_timeout(Some(std::time::Duration::from_secs(5))).ok();
+    std::io::Write::write_all(&mut s, format!("GET /{duong} HTTP/1.0\r\nHost: {may}\r\n\r\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut d = vec![];
+    s.read_to_end(&mut d).map_err(|e| e.to_string())?;
+    let k = d.windows(4).position(|w| w == b"\r\n\r\n").ok_or("trả lời không hợp lệ")?;
+    serde_json::from_slice(&d[k + 4..]).map_err(|e| e.to_string())
+}
+
+pub fn m3(v: &serde_json::Value) -> Option<M3> {
+    let mut r = [0.0; 9];
+    for (i, o) in r.iter_mut().enumerate() {
+        *o = v.get(i / 3)?.get(i % 3)?.as_f64()?;
+    }
+    Some(r)
+}
+
+/// Xem ké hình của `toa_do.py` đang chạy (đã khử méo, cắt quanh tấm gỗ, nén JPEG), không đụng tới camera.
+pub struct XemKe {
+    pub dia_chi: String,
+    /// H của trọn khung hình do chương trình đó ghi ra: so với H của phần cắt thì biết phần cắt nằm ở đâu
+    pub tep_luoi: std::path::PathBuf,
+    pub k: M3,
+    ong: Option<Ong>,
+}
+
+impl XemKe {
+    pub fn moi(dia_chi: String, tep_luoi: std::path::PathBuf, k: M3) -> XemKe {
+        XemKe { dia_chi, tep_luoi, k, ong: None }
+    }
+}
+
+impl Nguon for XemKe {
+    fn mo(&mut self) -> Result<Option<DaThang>, String> {
+        let j = tai_json(&format!("{}/api/trang_thai", self.dia_chi))?;
+        let h = m3(&j["H"]).ok_or("chương trình kia chưa thấy lưới")?;
+        let ca: serde_json::Value = std::fs::read(&self.tep_luoi).ok().and_then(|d| serde_json::from_slice(&d).ok()).ok_or("không đọc được tệp lưới của chương trình kia")?;
+        let hc = m3(&ca["H"]).ok_or("tệp lưới hỏng")?;
+        let mut k = self.k;
+        k[2] -= (hc[2] / hc[8] - h[2] / h[8]).round();
+        k[5] -= (hc[5] / hc[8] - h[5] / h[8]).round();
+        self.ong = Some(Ong::mo(&format!(
+            "souphttpsrc location={}/luong is-live=true ! multipartdemux ! jpegdec ! videoconvert ! video/x-raw,format=NV12,colorimetry=bt601 ! \
+             appsink name=ra max-buffers=1 drop=true sync=false",
+            self.dia_chi
+        ))?);
+        Ok(Some(DaThang { h, k, cot: j["cot"].as_i64().unwrap_or(19) as i32, hang: j["hang"].as_i64().unwrap_or(26) as i32 }))
+    }
+
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        self.ong.as_ref().ok_or("chưa mở")?.lay(false, f)
+    }
+
+    fn dong(&mut self) {
+        self.ong = None;
+    }
+}
+
+/// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo.
+pub struct Tep {
+    thu_muc: std::path::PathBuf,
+    /// Phát đúng tốc độ thật hay nhanh hết mức
+    dung_nhip: bool,
+    lap: bool,
+    tep: Option<std::io::BufReader<std::fs::File>>,
+    co: (usize, usize),
+    fps: f64,
+    stt: u64,
+    goc: f64,
+    dem: Vec<u8>,
+}
+
+impl Tep {
+    pub fn moi(thu_muc: &Path, dung_nhip: bool, lap: bool) -> Tep {
+        Tep { thu_muc: thu_muc.into(), dung_nhip, lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, goc: 0.0, dem: vec![] }
+    }
+}
+
+impl Nguon for Tep {
+    fn mo(&mut self) -> Result<Option<DaThang>, String> {
+        let j: serde_json::Value = serde_json::from_slice(&std::fs::read(self.thu_muc.join("mo_ta.json")).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        self.co = (j["rong"].as_u64().ok_or("thiếu rong")? as usize, j["cao"].as_u64().ok_or("thiếu cao")? as usize);
+        self.fps = j["fps"].as_f64().unwrap_or(30.0);
+        self.tep = Some(std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(self.thu_muc.join("hinh.nv12")).map_err(|e| e.to_string())?));
+        self.dem = vec![0; self.co.0 * self.co.1 * 3 / 2];
+        self.goc = if self.dung_nhip { bay_gio() } else { 0.0 };
+        self.stt = 0;
+        Ok(m3(&j["H"]).zip(m3(&j["K"])).map(|(h, k)| DaThang { h, k, cot: j["cot"].as_i64().unwrap_or(19) as i32, hang: j["hang"].as_i64().unwrap_or(26) as i32 }))
+    }
+
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        let t = self.tep.as_mut().ok_or("chưa mở")?;
+        if t.read_exact(&mut self.dem).is_err() {
+            if !self.lap {
+                return Ok(false);
+            }
+            std::io::Seek::rewind(t).map_err(|e| e.to_string())?;
+            t.read_exact(&mut self.dem).map_err(|e| e.to_string())?;
+        }
+        let luc = self.goc + self.stt as f64 / self.fps;
+        self.stt += 1;
+        if self.dung_nhip {
+            std::thread::sleep(std::time::Duration::from_secs_f64((luc - bay_gio()).max(0.0)));
+        }
+        let (w, h) = self.co;
+        let (y, uv) = self.dem.split_at(w * h);
+        f(Lop { d: y, w, h, buoc: w }, Lop { d: uv, w: w / 2, h: h / 2, buoc: w }, luc);
+        Ok(true)
+    }
+
+    fn dong(&mut self) {
+        self.tep = None;
+    }
+}
