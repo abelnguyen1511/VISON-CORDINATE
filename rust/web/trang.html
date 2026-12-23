@@ -50,6 +50,13 @@ td b { display: inline-grid; place-items: center; min-width: 26px; height: 26px;
 td.x, td.y, td.z { font-size: 23px; font-weight: 650; line-height: 1.2; }
 .x { color: var(--x); } .y { color: var(--y); } .z { color: var(--z); }
 td.chu { color: var(--chu-2); font-size: 13px; line-height: 1.35; } td.chu em { font-style: normal; color: var(--chu); }
+/* màn hình hẹp: phần mô tả xuống hàng riêng, khỏi bị bóp thành cột */
+@media (max-width: 560px) {
+  #ds tr { display: grid; grid-template-columns: 34px repeat(3, minmax(0, 1fr)); align-items: center; border-top: 1px solid var(--ke); padding: 7px 0; }
+  #ds tr:first-child { border-top: 0; padding: 0; } #ds th.chu { display: none; }
+  #ds td { border-top: 0; padding: 0 0 0 10px; } #ds td:first-child { padding-left: 0; }
+  #ds td.chu { grid-column: 2 / -1; padding: 3px 0 0 10px; }
+}
 .trong { color: var(--chu-2); margin: 4px 0 2px; }
 .ghi { color: var(--chu-2); font-size: 13px; margin: 10px 0 0; }
 .ghi code { color: var(--chu); font-size: 12.5px; }
@@ -281,7 +288,7 @@ document.querySelectorAll('[data-kieu]').forEach(b => b.onclick = () => { docume
 
 // ---- bảng số
 function bang() {
-  const ds = S.vat.map(v => `<tr><td><b style="background:${mau(v.so)}">${v.so}</b></td><td class="x">${so(v.x)}</td><td class="y">${so(v.y)}</td><td class="z">${so(v.cao)}</td><td class="chu"><em>${DANG[v.dang] || v.dang}</em> ${v.dang === 'cau' ? `rộng ${so(v.rong)}` : `${so(v.rong)} × ${so(v.sau)}`}${['tru', 'cau', 'coc', 'vong', 'non'].includes(v.dang) ? '' : `, xoay ${so(v.goc_do, 0)}°`}<br>${v.tinh_trang}${v.z > .3 ? `, cách gỗ ${so(v.z)}` : ''}${v.so_goc > 1 ? `, đã nhìn từ ${v.so_goc} góc` : ''}</td></tr>`);
+  const ds = S.vat.map(v => `<tr><td><b style="background:${mau(v.so)}">${v.so}</b></td><td class="x">${so(v.x)}</td><td class="y">${so(v.y)}</td><td class="z">${so(v.cao)}</td><td class="chu"><em>${DANG[v.dang] || v.dang}</em> ${v.dang === 'cau' ? `rộng ${so(v.rong)}` : `${so(v.rong)} × ${so(v.sau)}`}${['tru', 'cau', 'coc', 'vong', 'non'].includes(v.dang) ? '' : `, xoay ${so(v.goc_do, 0)}°`}<br>${v.tinh_trang}, ${v.tinh_trang === 'bị che' ? 'có thể đã lệch tới' : 'sai khoảng'} ${so(Math.max(1, v.sai_mm), 0)} mm${v.z > .3 ? `, cách gỗ ${so(v.z)}` : ''}${v.so_goc > 1 ? `, đã nhìn từ ${v.so_goc} góc` : ''}</td></tr>`);
   if (diem) ds.push(`<tr><td><b style="background:var(--cham)">+</b></td><td class="x">${so(diem[0])}</td><td class="y">${so(diem[1])}</td><td class="z">0,0</td><td class="chu">điểm bấm trên mặt gỗ</td></tr>`);
   return ds.length ? `<table><tr><th>Vật</th><th class="x">X</th><th class="y">Y</th><th class="z">Z</th><th class="chu">Hình</th></tr>${ds.join('')}</table>` : '<p class="trong">Chưa có vật nào. Đặt một vật lên lưới.</p>';
 }

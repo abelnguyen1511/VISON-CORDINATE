@@ -8,7 +8,7 @@ use std::time::Duration;
 use tam_go::canh::Canh;
 use tam_go::chia_se::ChiaSe;
 use tam_go::mjcf;
-use tam_go::quan_sat::{rgb, BoQuanSat, CanhVao, HoSo, TEN_DANG};
+use tam_go::quan_sat::{rgb, sai_so, BoQuanSat, CanhVao, HoSo, TEN_DANG};
 use tam_go::theo::bong;
 
 /// Tên tình trạng cho người đọc.
@@ -166,10 +166,13 @@ impl Phat {
             let g = dat(t[0], t[1]);
             let chan: Vec<_> = [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].iter().map(|(a, b)| dat(t[0] + a * co[0], t[1] + b * co[1]).map(|v| tron(v, 2))).collect();
             let noi = [v.vt.x, v.vt.y, v.vt.z, v.vt.goc].map(|t| tron(t, 4));
+            // sai số không phụ thuộc hướng nhìn, chỉ có phương của nó là theo tia nhìn
+            let sai = sai_so(v, &[0.0, 1.0, 0.0], (x.luc - v.do_luc).max(0.0)).0;
             let dang = if v.hinh.cac.len() > 1 { 10 } else { v.hinh.cac[0].dang as usize };
             json!({
                 "so": v.so, "ban": v.ban, "x": tron(g[0], 2), "y": tron(g[1], 2), "z": tron(v.vt.z, 2), "rong": tron(co[0], 2), "sau": tron(co[1], 2), "cao": tron(co[2], 2),
                 "goc_do": tron(v.vt.goc.to_degrees(), 1), "dang": TEN_DANG[dang], "tinh_trang": TINH_TRANG[v.tinh_trang as usize], "van_toc": v.v.map(|t| tron(t, 2)), "khop": tron(1.0 - v.lech, 3),
+                "sai_mm": tron(10.0 * sai[0].hypot(sai[1]).hypot(if v.vt.z > 0.3 { sai[2] } else { 0.0 }), 1),
                 "the_tich": tron(v.hinh.cac.iter().map(|k| k.the_tich()).sum(), 2), "so_goc": v.so_goc, "mau": rgb(v.mau).map(|c| (c * 255.0) as u8), "dat": noi,
                 "chan": chan, "vien": bong(&v.hinh, &v.vt, &c.tt).iter().max_by_key(|d| d.len()).map(|d| diem(d)),
             })
