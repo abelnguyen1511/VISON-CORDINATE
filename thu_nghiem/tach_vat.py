@@ -147,6 +147,27 @@ class Rust:
         return ra
 
 
+class RustSau(Rust):
+    """Như trên, thêm bản đồ độ sâu để nối phần vật cao thò khỏi mép xa của tấm gỗ (chỗ đó không có mặt gỗ để so)."""
+    KHUNG = (150, 0, 924, 692)
+
+    def __init__(self, nen, H, K, cot, hang):
+        super().__init__(nen, H, K, cot, hang)
+        self.hinh = [np.ascontiguousarray(x, np.float64) for x in (H, K)], float(cot), float(hang)
+
+    def chay(self, a, q, nhan=None):
+        """(ảnh số của vật, độ cao từng điểm ảnh của vật). Có sẵn `nhan` thì chỉ tính độ cao."""
+        y, uv = self.tach(a)
+        h, w = y.shape
+        ra, cao, ms, p = np.zeros((h, w), np.uint8) if nhan is None else np.ascontiguousarray(nhan, np.uint8).copy(), np.empty((h, w), np.float32), C.c_double(), mp._p
+        (H, K), cot, hang = self.hinh
+        q, kh = np.ascontiguousarray(q, np.float32), np.float64(self.KHUNG)
+        mp._so.ta_tim_sau(p(y), p(uv), p(self.c[0]), p(self.c[1]), p(self.vung), w, h, 30, p(H), p(K), C.c_double(cot), C.c_double(hang),
+                          p(q), q.shape[1], q.shape[0], p(kh), int(nhan is not None), p(ra), p(cao), C.byref(ms))
+        self.ms.append(ms.value)
+        return ra, cao
+
+
 def bien_doi(a, rng):
     """Đổi sáng, đổi màu đèn, sáng không đều: như ngoài đời giữa hai lần chụp."""
     h, w = a.shape[:2]
@@ -164,11 +185,14 @@ def do(cach, canh, thay_doi=True):
     f = cach(chuan, H, K, cot, hang)
     vung = vung_go(H, nen.shape[:2], cot, hang) > 0
     kq, ma, tt = [], 0, []
+    if cach is RustSau:
+        vung[:] = True                                              # chấm cả phần thò ra ngoài tấm gỗ
     for i in range(0, n, canh):
         a, _, so, _, mt = bo_de.mo(i)
         x = nv12(yuv(bien_doi(a.astype(np.float32), rng) if thay_doi else a))
         t = time.perf_counter()
-        m = (f(x) > 0) & vung
+        m = (f.chay(x, np.load(bo_de.RA.parent / "do_sau" / f"{i:03d}.npy"))[0] if cach is RustSau else f(x)) > 0
+        m &= vung
         tt.append(time.perf_counter() - t)
         nh = cv2.connectedComponents(m.astype(np.uint8), connectivity=8)[1]
         that = so > 0
@@ -195,7 +219,7 @@ if __name__ == "__main__":
     canh = int(sys.argv[1]) if len(sys.argv) > 1 else 2
     for td in (False, True):
         print("đổi đèn:" if td else "đèn như lúc chụp ảnh chuẩn:")
-        for ten, c in (("cũ: màu gỗ, ảnh nửa", Cu), ("so ảnh mặt gỗ, chưa làm mịn", lambda *a: Mau(*a, lam_min=False)), ("so ảnh mặt gỗ + đặt lại mép", Mau), ("Rust: màu + nét + kéo mép", Rust)):
+        for ten, c in (("cũ: màu gỗ, ảnh nửa", Cu), ("so ảnh mặt gỗ, chưa làm mịn", lambda *a: Mau(*a, lam_min=False)), ("so ảnh mặt gỗ + đặt lại mép", Mau), ("Rust: màu + nét + kéo mép", Rust), ("Rust + độ sâu, chấm cả vật", RustSau)):
             if len(sys.argv) > 2 and sys.argv[2][0] != "-" and c.__name__ != sys.argv[2]:
                 continue
             r = do(c, canh, td)

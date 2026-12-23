@@ -1,4 +1,5 @@
 //! Hàm C để Python gọi qua ctypes.
+use crate::do_sau::Sau;
 use crate::gia_lap::{self, Anh, Canh, Den, Khoi};
 use crate::hinh_hoc::TuThe;
 use crate::khop::{khop, CaiDat, GocNhin, CAC_DANG};
@@ -121,7 +122,7 @@ pub unsafe extern "C" fn ta_tim(y: *const u8, uv: *const u8, yc: *const u8, uvc:
     let a = anh(y, uv);
     let n = if nguong.is_null() { Nguong::default() } else { let n = doc(nguong, 5); Nguong { mau: n[0], do_: n[1], sang: n[2], toi: n[3], net: n[4] } };
     let t = std::time::Instant::now();
-    let (ds, _) = tach::tim(&a, &c, &n, nho as usize);
+    let (ds, _) = tach::tim(&a, &c, &n, nho as usize, |_| None);
     *ms = t.elapsed().as_secs_f64() * 1e3;
     let nhan = ghi(nhan, w * h);
     nhan.fill(0);
@@ -140,7 +141,7 @@ pub unsafe extern "C" fn ta_dac_trung(y: *const u8, uv: *const u8, yc: *const u8
     let anh = |y, uv| AnhYuv { w, h, y: doc(y, w * h).to_vec(), uv: doc(uv, w * h / 2).to_vec() };
     let c = Chuan::moi(anh(yc, uvc), doc(vung, w * h / 4).to_vec());
     let d = tach::dac_trung(&anh(y, uv), &c);
-    let (m, s) = tach::tho(&d, &c, &Nguong::default());
+    let (m, s) = tach::tho(&d, &c, &Nguong::default(), |_| None);
     let n = w * h / 4;
     let ra = ghi(ra, 6 * n);
     ra[..n].copy_from_slice(&d.mau);
@@ -151,4 +152,50 @@ pub unsafe extern "C" fn ta_dac_trung(y: *const u8, uv: *const u8, yc: *const u8
         ra[4 * n + k] = m[k] as f32;
         ra[5 * n + k] = s[k] as f32;
     }
+}
+
+/// Tách vật có dùng độ sâu (nối được phần vật thò khỏi tấm gỗ) và tính độ cao. q: nghịch đảo độ sâu (qw*qh) của khung ảnh `khung` (x0, y0, rộng, cao).
+/// nhan (w*h): nếu `co_san` thì đọc vào làm mặt nạ có sẵn, không thì ghi ra. cao (w*h): độ cao từng pixel của các vật. Trả về số vật.
+/// # Safety
+/// Con trỏ phải trỏ tới đủ dữ liệu.
+#[no_mangle]
+pub unsafe extern "C" fn ta_tim_sau(y: *const u8, uv: *const u8, yc: *const u8, uvc: *const u8, vung: *const u8, w: i32, h: i32, nho: i32, hh: *const f64, k: *const f64, cot: f64, hang: f64, q: *const f32, qw: i32, qh: i32, khung: *const f64, co_san: i32, nhan: *mut u8, cao: *mut f32, ms: *mut f64) -> i32 {
+    let (w, h) = (w as usize, h as usize);
+    let tt = TuThe::tu_h(&*(hh as *const [f64; 9]), &*(k as *const [f64; 9]));
+    let q = doc(q, (qw * qh) as usize);
+    let sau = |vat: &dyn Fn(f64, f64) -> bool| Sau::moi(q, qw as usize, qh as usize, *(khung as *const [f64; 4]), tt, cot, hang, vat);
+    let nhan = ghi(nhan, w * h);
+    let t = std::time::Instant::now();
+    if co_san == 0 {
+        let anh = |y, uv| AnhYuv { w, h, y: doc(y, w * h).to_vec(), uv: doc(uv, w * h / 2).to_vec() };
+        let c = Chuan::moi(anh(yc, uvc), doc(vung, w * h / 4).to_vec());
+        let (hw, hh) = (w / 2, h / 2);
+        let (ds, _) = tach::tim(&anh(y, uv), &c, &Nguong::default(), nho as usize, |m| {
+            let s = sau(&|u, v| crate::tach::tai_nua(m, hw, hh, u, v))?;
+            Some((0..hw * hh).map(|k| if c.vung[k] > 0 { 0.0 } else { s.tren_go((k % hw) as f64 * 2.0 + 0.5, (k / hw) as f64 * 2.0 + 0.5, 0.7) as f32 }).collect())
+        });
+        nhan.fill(0);
+        for (i, m) in ds.iter().enumerate().take(250) {
+            crate::anh::to_da_giac(&m.vien, w, h, 0, 0, |j, a, b| nhan[j * w + a..j * w + b].fill(i as u8 + 1));
+        }
+    }
+    let tai = |u: f64, v: f64| {
+        let (i, j) = ((u + 0.5) as isize, (v + 0.5) as isize);
+        if i < 0 || j < 0 || i >= w as isize || j >= h as isize { 0 } else { nhan[j as usize * w + i as usize] }
+    };
+    let cao = ghi(cao, w * h);
+    cao.fill(0.0);
+    let n = nhan.iter().copied().max().unwrap_or(0);
+    if let Some(s) = sau(&|u, v| tai(u, v) > 0) {
+        for i in 1..=n {
+            let p = s.rieng(|u, v| tai(u, v) == i);
+            for (k, c) in cao.iter_mut().enumerate() {
+                if nhan[k] == i {
+                    *c = s.cao((k % w) as f64, (k / w) as f64, &p) as f32;
+                }
+            }
+        }
+    }
+    *ms = t.elapsed().as_secs_f64() * 1e3;
+    n as i32
 }

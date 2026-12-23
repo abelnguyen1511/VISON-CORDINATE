@@ -199,7 +199,10 @@ pub fn dac_trung(a: &AnhYuv, c: &Chuan) -> DacTrung {
 }
 
 /// Mặt nạ thô ở nửa độ phân giải: (vật, chắc chắn là vật).
-pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong) -> (Vec<u8>, Vec<u8>) {
+///
+/// Vật cao từ khoảng 4 ô trở lên thò khỏi mép xa của tấm gỗ, mà ở đó không có mặt gỗ để so. `cao` nhận mặt nạ tìm được trong vùng gỗ, trả về
+/// độ cao của từng điểm theo mạng đo độ sâu (âm: thứ đó không đứng trên tấm gỗ); nhờ vậy nối tiếp được phần thò ra ngoài.
+pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong, cao: impl FnOnce(&[u8]) -> Option<Vec<f32>>) -> (Vec<u8>, Vec<u8>) {
     let (w, h) = (d.w, d.h);
     let mut chac = vec![0u8; w * h];
     let mut hoi = vec![0u8; w * h];
@@ -216,6 +219,15 @@ pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong) -> (Vec<u8>, Vec<u8>) {
     let quanh = no(&chac, w, h, 12, 10);
     let mut m: Vec<u8> = chac.iter().zip(&quanh).zip(&hoi).map(|((a, b), c)| a | (b & c)).collect();
     m = dong(&m, w, h, 2, 2);
+    let mut vung = c.vung.clone();
+    if let Some(z) = cao(&m) {
+        for k in 0..w * h {
+            if vung[k] == 0 && z[k] > CAO_NGOAI {
+                m[k] = 1;
+                vung[k] = 1;
+            }
+        }
+    }
     m = mo(&m, w, h, 1);
     // chỉ giữ vùng có đủ điểm chắc chắn
     let (nh, vg) = danh_so(&m, w, h, true);
@@ -229,7 +241,17 @@ pub fn tho(d: &DacTrung, c: &Chuan, n: &Nguong) -> (Vec<u8>, Vec<u8>) {
             *m = 1;
         }
     });
-    (m.iter().zip(&c.vung).map(|(a, b)| a & b).collect(), chac)
+    (m.iter().zip(&vung).map(|(a, b)| a & b).collect(), chac)
+}
+
+/// Ngoài vùng gỗ: cao hơn mặt gỗ chừng này (ô) mới tính là phần thò ra của vật.
+const CAO_NGOAI: f32 = 0.4;
+
+/// Đọc mặt nạ nửa độ phân giải tại pixel (u, v) của ảnh đủ nét.
+#[inline]
+pub fn tai_nua(m: &[u8], w: usize, h: usize, u: f64, v: f64) -> bool {
+    let (i, j) = ((u * 0.5 + 0.25) as isize, (v * 0.5 + 0.25) as isize);
+    i >= 0 && j >= 0 && i < w as isize && j < h as isize && m[j as usize * w + i as usize] > 0
 }
 
 /// Đọc ảnh u8 tại toạ độ lẻ.
@@ -244,8 +266,8 @@ fn doc(a: &[u8], w: usize, h: usize, x: f32, y: f32, buoc: usize, lop: usize) ->
 
 /// Kéo đường viền thô về đúng mép vật. Dọc mỗi pháp tuyến, chọn chỗ ảnh đổi mạnh nhất mà ảnh mặt gỗ không giải thích được, sao cho phía trong
 /// toàn điểm giống vật, phía ngoài toàn điểm giống gỗ hay bóng; các điểm kề nhau không được nhảy khác nhau quá. Lời giải tốt nhất cho cả
-/// vòng tìm bằng quy hoạch động.
-pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], lo: bool) -> Vec<(f64, f64)> {
+/// vòng tìm bằng quy hoạch động. m: mặt nạ thô; ngoài vùng gỗ không có ảnh chuẩn để so nên chỉ dựa vào nó và chỗ ảnh đổi mạnh.
+pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), m: &[u8], vien: &[(f64, f64)], lo: bool) -> Vec<(f64, f64)> {
     // chia đều đường viền, cách nhau khoảng 1,5 pixel
     let n0 = vien.len();
     let mut dai = vec![0.0; n0 + 1];
@@ -287,8 +309,10 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
     const R: usize = 13; // số chỗ đứng thử mỗi bên
     const B: f32 = 0.5; // cách nhau nửa pixel
     const M: usize = 2 * R + 1;
-    let (e, mut giong): (Vec<[f32; M]>, Vec<[f32; M]>) = (0..n)
-        .map(|i| {
+    let (hw, hh) = (a.w / 2, a.h / 2);
+    let mut ngoai = vec![false; n];
+    let (e, mut giong): (Vec<[f32; M]>, Vec<[f32; M]>) = ngoai.iter_mut().enumerate()
+        .map(|(i, ngoai)| {
             let (a0, b0) = (p[(i + n - 2) % n], p[(i + 2) % n]);
             let l = (b0.0 - a0.0).hypot(b0.1 - a0.1).max(1e-6);
             let (nx, ny) = ((dau * (b0.1 - a0.1) / l) as f32, (-dau * (b0.0 - a0.0) / l) as f32);
@@ -296,6 +320,8 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
             // lát cắt: ảnh lúc này và ảnh mặt gỗ, thò thêm mỗi bên 2 nấc để lấy đạo hàm
             let mut f = [[0f32; 3]; M + 4];
             let mut g = [[0f32; 3]; M + 4];
+            // 0: trong vùng gỗ; 1, -1: ngoài vùng gỗ, mặt nạ thô bảo là vật hay không
+            let mut ng = [0f32; M + 4];
             for k in 0..M + 4 {
                 let t = (k as f32 - (R + 2) as f32) * B;
                 let (x, y) = (px + t * nx, py + t * ny);
@@ -303,16 +329,25 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
                 f[k] = [doc(&a.y, a.w, a.h, x, y, 1, 0) - 16.0, doc(&a.uv, a.w / 2, a.h / 2, hx, hy, 2, 0) - 128.0, doc(&a.uv, a.w / 2, a.h / 2, hx, hy, 2, 1) - 128.0];
                 let b = &c.anh;
                 g[k] = [doc(&b.y, b.w, b.h, x, y, 1, 0) - 16.0, doc(&b.uv, b.w / 2, b.h / 2, hx, hy, 2, 0) - 128.0, doc(&b.uv, b.w / 2, b.h / 2, hx, hy, 2, 1) - 128.0];
+                let q = (hy.round().clamp(0.0, hh as f32 - 1.0) as usize) * hw + hx.round().clamp(0.0, hw as f32 - 1.0) as usize;
+                if c.vung[q] == 0 {
+                    ng[k] = if m[q] > 0 { 1.0 } else { -1.0 };
+                }
             }
+            *ngoai = ng[R + 2] != 0.0;
             // độ sáng của gỗ ngay phía ngoài
             let s = f[M..M + 4].iter().map(|v| v[0]).sum::<f32>() / g[M..M + 4].iter().map(|v| v[0]).sum::<f32>().max(8.0);
-            let s = s.clamp(0.25, 2.0);
+            let s = if ng[M] != 0.0 { 1.0 } else { s.clamp(0.25, 2.0) };
             let doi = std::array::from_fn(|k| {
-                let d = |c: usize, h: f32| ((f[k + 4][c] - f[k][c]) - s * (g[k + 4][c] - g[k][c])).abs() * h;
+                let sg = if ng[k] != 0.0 || ng[k + 4] != 0.0 { 0.0 } else { s };
+                let d = |c: usize, h: f32| ((f[k + 4][c] - f[k][c]) - sg * (g[k + 4][c] - g[k][c])).abs() * h;
                 (d(0, 1.0) + d(1, 2.0) + d(2, 2.0)).min(90.0)
             });
             // giống vật (+1) hay giống gỗ, bóng (-1): lệch màu, hoặc sáng hơn gỗ ngay bên ngoài (bóng thì không thể sáng hơn)
             let gv = std::array::from_fn(|k| {
+                if ng[k + 2] != 0.0 {
+                    return 0.5 * ng[k + 2];
+                }
                 let (f, g) = (&f[k + 2], &g[k + 2]);
                 let r = f[0].max(1.0) / (s * g[0]).max(8.0);
                 let m = lech_mau(f[1] - g[1] - lech_uv.0, f[2] - g[2] - lech_uv.1, g[1], g[2], r, c.dam);
@@ -338,7 +373,7 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
         let m = (0..9).map(|k| manh[(i + n + k - 4) % n]).fold(12.0, f32::max);
         for k in 0..M {
             let x = (k as f32 - R as f32) * B;
-            diem[i][k] = e[i][k] / m + 0.05 * giong[i][k] - 0.004 * x * x;
+            diem[i][k] = e[i][k] / m + 0.05 * giong[i][k] - if ngoai[i] { 0.015 } else { 0.004 } * x * x;
         }
     }
     // quy hoạch động trên vòng kín: chạy hai vòng rồi lấy vòng sau
@@ -392,10 +427,10 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
     tron(&q, 1)
 }
 
-/// Tìm mọi vật trên mặt gỗ. nho_nhat: số pixel nửa độ phân giải ít nhất của một vật.
-pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize) -> (Vec<Manh>, DacTrung) {
+/// Tìm mọi vật trên mặt gỗ. nho_nhat: số pixel nửa độ phân giải ít nhất của một vật. cao: xem `tho`; không có độ sâu thì trả về None.
+pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize, cao: impl FnOnce(&[u8]) -> Option<Vec<f32>>) -> (Vec<Manh>, DacTrung) {
     let d = dac_trung(a, c);
-    let (m, _) = tho(&d, c, n);
+    let (m, _) = tho(&d, c, n, cao);
     let (w, h) = (d.w, d.h);
     let (nh, vg) = danh_so(&m, w, h, true);
     let trong_go = co(&c.vung, w, h, 1, 1);
@@ -411,7 +446,7 @@ pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize) -> (Vec<Manh>, Da
             let ngoai = vien(la, x0, v.y0 as i32);
             // chạm mép vùng gỗ bao nhiêu điểm
             let cham = ngoai.iter().filter(|p| c.vung[p.1 as usize * w + p.0 as usize] > 0 && trong_go[p.1 as usize * w + p.0 as usize] == 0).count();
-            let mut vs = vec![if ngoai.len() >= 6 { keo_mep(a, c, d.lech_uv, &len(ngoai.clone()), false) } else { len(ngoai.clone()) }];
+            let mut vs = vec![if ngoai.len() >= 6 { keo_mep(a, c, d.lech_uv, &m, &len(ngoai.clone()), false) } else { len(ngoai.clone()) }];
             // các lỗ bên trong
             let (bw, bh) = (v.x1 - v.x0 + 2, v.y1 - v.y0 + 2);
             let khong: Vec<u8> = (0..bw * bh).map(|k| !la((v.x0 + k % bw) as i32 - 1, (v.y0 + k / bw) as i32 - 1) as u8).collect();
@@ -425,7 +460,7 @@ pub fn tim(a: &AnhYuv, c: &Chuan, n: &Nguong, nho_nhat: usize) -> (Vec<Manh>, Da
                 let x0 = (0..bw).find(|&x| la(x as i32, l.y0 as i32)).unwrap() as i32;
                 let p: Vec<_> = vien(la, x0, l.y0 as i32).into_iter().map(|(x, y)| (x + v.x0 as i32 - 1, y + v.y0 as i32 - 1)).collect();
                 if p.len() >= 8 {
-                    vs.push(keo_mep(a, c, d.lech_uv, &len(p), true));
+                    vs.push(keo_mep(a, c, d.lech_uv, &m, &len(p), true));
                 }
             }
             let mut da = 0;

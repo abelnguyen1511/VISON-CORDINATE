@@ -687,26 +687,28 @@ pub fn khop(goc: &[GocNhin], cd: CaiDat, dangs: &[Dang]) -> Vec<Khoi> {
     kq
 }
 
+/// Tư thế camera gần giống máy thật, để thử.
+#[cfg(test)]
+pub fn camera_thu() -> TuThe {
+    use crate::hinh_hoc::nhan;
+    // gần giống máy thật: camera ở (9,6; -24,4; 16,6) nhìn xuống giữa tấm gỗ
+    let c = [9.6, -24.4, 16.6];
+    let z = {
+        let d = [0.0, 13.0 - c[1], -c[2]];
+        let l = cham(&d, &d).sqrt();
+        d.map(|v| v / l)
+    };
+    let x = [1.0, 0.0, 0.0];
+    let y = crate::hinh_hoc::tich_co_huong(&z, &x);
+    let r = [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]];
+    let t = crate::hinh_hoc::nhan_v(&r, &c).map(|v| -v);
+    let k = nhan(&[1.0, 0.0, 580.0, 0.0, 1.0, 350.0, 0.0, 0.0, 1.0], &[1212.0, 0.0, 0.0, 0.0, 1212.0, 0.0, 0.0, 0.0, 1.0]);
+    TuThe { k, r, t }
+}
+
 #[cfg(test)]
 mod thu {
     use super::*;
-    use crate::hinh_hoc::nhan;
-
-    fn camera() -> TuThe {
-        // gần giống máy thật: camera ở (9,6; -24,4; 16,6) nhìn xuống giữa tấm gỗ
-        let c = [9.6, -24.4, 16.6];
-        let z = {
-            let d = [0.0, 13.0 - c[1], -c[2]];
-            let l = cham(&d, &d).sqrt();
-            d.map(|v| v / l)
-        };
-        let x = [1.0, 0.0, 0.0];
-        let y = crate::hinh_hoc::tich_co_huong(&z, &x);
-        let r = [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2]];
-        let t = crate::hinh_hoc::nhan_v(&r, &c).map(|v| -v);
-        let k = nhan(&[1.0, 0.0, 580.0, 0.0, 1.0, 350.0, 0.0, 0.0, 1.0], &[1212.0, 0.0, 0.0, 0.0, 1212.0, 0.0, 0.0, 0.0, 1.0]);
-        TuThe { k, r, t }
-    }
 
     fn goc(k: &Khoi, tt: TuThe, sai: f64) -> GocNhin {
         let mut d = vec![];
@@ -729,7 +731,7 @@ mod thu {
 
     #[test]
     fn tim_lai_dung_khoi() {
-        let tt = camera();
+        let tt = camera_thu();
         for (dang, p) in [
             (Dang::Hop, [6.0, 9.0, 0.5, 4.0, 2.5, 3.0]),
             (Dang::Tru, [12.0, 15.0, 1.8, 4.0, 0.0, 0.0]),
