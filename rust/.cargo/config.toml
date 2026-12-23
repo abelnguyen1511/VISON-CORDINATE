@@ -1,0 +1,3 @@
+# Dịch đúng cho CPU của Jetson Orin Nano (Cortex-A78AE): có NEON, dot product, fp16
+[build]
+rustflags = ["-C", "target-cpu=cortex-a78ae"]

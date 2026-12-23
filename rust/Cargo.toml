@@ -1,0 +1,18 @@
+[package]
+name = "tam-go"
+version = "0.2.0"
+edition = "2021"
+description = "Toạ độ và mặt nạ 3D của vật trên tấm gỗ có lưới, nhìn bằng một camera"
+
+[lib]
+name = "tam_go"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+rayon = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = 1
