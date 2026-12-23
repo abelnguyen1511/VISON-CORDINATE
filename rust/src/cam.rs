@@ -251,3 +251,32 @@ impl Nguon for Tep {
         self.tep = None;
     }
 }
+
+/// Ghi `n` khung hình của một nguồn ra thư mục, để `Tep` phát lại.
+pub fn ghi(nguon: &mut dyn Nguon, ra: &Path, n: usize) -> Result<(), String> {
+    use std::io::Write;
+    std::fs::create_dir_all(ra).map_err(|e| e.to_string())?;
+    let thang = nguon.mo()?;
+    let mut f = std::io::BufWriter::new(std::fs::File::create(ra.join("hinh.nv12")).map_err(|e| e.to_string())?);
+    let (mut co, mut dau, mut cuoi, mut loi) = ((0, 0), 0.0, 0.0, None);
+    for i in 0..n {
+        let con = nguon.lay(&mut |y, uv, luc| {
+            if i == 0 {
+                (co, dau) = (((y.w & !1), (y.h & !1)), luc);
+            }
+            cuoi = luc;
+            let r = (0..co.1).try_for_each(|j| f.write_all(&y.d[j * y.buoc..][..co.0])).and_then(|_| (0..co.1 / 2).try_for_each(|j| f.write_all(&uv.d[j * uv.buoc..][..co.0])));
+            loi = r.err().map(|e| e.to_string()).or(loi.take());
+        })?;
+        if !con || loi.is_some() {
+            break;
+        }
+    }
+    let mut j = serde_json::json!({"rong": co.0, "cao": co.1, "fps": (n.max(2) - 1) as f64 / (cuoi - dau as f64).max(1e-3)});
+    if let Some(t) = thang {
+        let m = |m: &M3| m.chunks(3).map(|r| r.to_vec()).collect::<Vec<_>>();
+        (j["H"], j["K"], j["cot"], j["hang"]) = (m(&t.h).into(), m(&t.k).into(), t.cot.into(), t.hang.into());
+    }
+    std::fs::write(ra.join("mo_ta.json"), j.to_string()).map_err(|e| e.to_string())?;
+    loi.map_or(Ok(()), Err)
+}

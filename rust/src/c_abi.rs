@@ -156,10 +156,13 @@ pub unsafe extern "C" fn ta_dac_trung(y: *const u8, uv: *const u8, yc: *const u8
     let (m, s) = tach::tho(&d, &c, &Nguong::default(), |_| None);
     let n = w * h / 4;
     let ra = ghi(ra, 6 * n);
-    ra[..n].copy_from_slice(&d.mau);
-    ra[n..2 * n].copy_from_slice(&d.do_);
-    ra[2 * n..3 * n].copy_from_slice(&d.sang);
-    ra[3 * n..4 * n].copy_from_slice(&d.net);
+    ra.fill(0.0);
+    let kh = c.khung;
+    for (i, l) in [&d.mau, &d.do_, &d.sang, &d.net].iter().enumerate() {
+        for (j, r) in l.chunks_exact(kh.x1 - kh.x0).enumerate() {
+            ra[i * n + (kh.y0 + j) * w / 2 + kh.x0..][..r.len()].copy_from_slice(r);
+        }
+    }
     for k in 0..n {
         ra[4 * n + k] = m[k] as f32;
         ra[5 * n + k] = s[k] as f32;
@@ -244,4 +247,48 @@ pub unsafe extern "C" fn pt_dung(y: *const u8, uv: *const u8, w: i32, h: i32, hh
         ghi_hinh(h, r);
     }
     kq.len() as i32
+}
+
+/// Tìm lưới (để so với bản Python). xam: ảnh xám 0..255 (w*h). kieu 0: tìm từ đầu bằng ma trận camera k; 1: bám lưới đang có; 2: tìm lại quanh lưới
+/// đang có. h (9 số), cot, hang: đọc vào khi kieu > 0, rồi ghi kết quả. sai: độ lệch trung bình (kieu 1). Trả về 0 nếu không thấy.
+/// # Safety
+/// Con trỏ phải trỏ tới đủ dữ liệu.
+#[no_mangle]
+pub unsafe extern "C" fn lu_tim(xam: *const f32, w: i32, h: i32, k: *const f64, kieu: i32, hh: *mut f64, cot: *mut i32, hang: *mut i32, sai: *mut f64, ms: *mut f64) -> i32 {
+    use crate::luoi::{bam, tim, tim_lai, Luoi, Xam};
+    let a = Xam { w: w as usize, h: h as usize, d: doc(xam, (w * h) as usize).to_vec() };
+    let ra = &mut *(hh as *mut [f64; 9]);
+    let t = std::time::Instant::now();
+    let cu = Luoi { h: *ra, cot: *cot, hang: *hang };
+    let kq = match kieu {
+        0 => tim(&a, &*(k as *const [f64; 9])),
+        1 => bam(&a, &cu).map(|(h, e)| {
+            *sai = e;
+            Luoi { h, ..cu }
+        }),
+        _ => tim_lai(&a, &cu),
+    };
+    *ms = t.elapsed().as_secs_f64() * 1e3;
+    let Some(l) = kq else { return 0 };
+    (*ra, *cot, *hang) = (l.h, l.cot, l.hang);
+    1
+}
+
+/// Khử méo và cắt ảnh NV12 (để so với OpenCV). ra_y: rw*rh, ra_uv: rw*rh/2.
+/// # Safety
+/// Con trỏ phải trỏ tới đủ dữ liệu.
+#[no_mangle]
+pub unsafe extern "C" fn me_khu(y: *const u8, uv: *const u8, w: i32, h: i32, k: *const f64, d: *const f64, khung: *const i32, ra_y: *mut u8, ra_uv: *mut u8, lan: i32, ms: *mut f64) {
+    use crate::meo::{KhuMeo, Lop};
+    let (w, h, kh) = (w as usize, h as usize, doc(khung, 4));
+    let m = KhuMeo::moi(&*(k as *const [f64; 9]), &*(d as *const [f64; 5]), kh[0] as usize, kh[1] as usize, kh[2] as usize, kh[3] as usize);
+    let (ly, luv) = (Lop { d: doc(y, w * h), w, h, buoc: w }, Lop { d: doc(uv, w * h / 2), w: w / 2, h: h / 2, buoc: w });
+    let mut a = AnhYuv::default();
+    let t = std::time::Instant::now();
+    for _ in 0..lan {
+        m.ca(ly, luv, &mut a);
+    }
+    *ms = t.elapsed().as_secs_f64() * 1e3 / lan as f64;
+    ghi(ra_y, a.y.len()).copy_from_slice(&a.y);
+    ghi(ra_uv, a.uv.len()).copy_from_slice(&a.uv);
 }

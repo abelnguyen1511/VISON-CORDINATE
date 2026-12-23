@@ -12,7 +12,17 @@ pub const LE: f64 = 0.35;
 /// Ảnh mặt gỗ lúc trống và lưới trên chính ảnh đó.
 pub struct GoTrong {
     pub anh: AnhYuv,
-    pub h: M3,
+    pub luoi: Luoi,
+}
+
+/// Toạ độ trên gỗ sau khi trục được đặt lại theo hướng nhìn (cot x hang ô) đổi sang toạ độ của ảnh gỗ trống, khi tấm gỗ đã xoay n góc vuông.
+fn xoay_vuong(n: usize, cot: f64, hang: f64) -> M3 {
+    match n % 4 {
+        0 => [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+        1 => [0.0, 1.0, 0.0, -1.0, 0.0, cot, 0.0, 0.0, 1.0],
+        2 => [-1.0, 0.0, cot, 0.0, -1.0, hang, 0.0, 0.0, 1.0],
+        _ => [0.0, -1.0, hang, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    }
 }
 
 /// Bộ lọc Catmull-Rom.
@@ -23,8 +33,8 @@ fn cr(t: f32) -> [f32; 4] {
 }
 
 impl GoTrong {
-    /// Tệp PNG ba lớp Y, U, V (đủ nét). h: lưới trên ảnh; chưa biết thì tìm bằng ma trận camera k.
-    pub fn doc(tep: &Path, h: Option<M3>, k: &M3) -> Result<GoTrong, String> {
+    /// Tệp PNG ba lớp Y, U, V (đủ nét). luoi: lưới trên ảnh; chưa biết thì tìm bằng ma trận camera k.
+    pub fn doc(tep: &Path, luoi: Option<Luoi>, k: &M3) -> Result<GoTrong, String> {
         let d = png::Decoder::new(std::fs::File::open(tep).map_err(|e| format!("{}: {e}", tep.display()))?);
         let mut r = d.read_info().map_err(|e| e.to_string())?;
         let mut b = vec![0; r.output_buffer_size()];
@@ -41,11 +51,11 @@ impl GoTrong {
             ((lay(x, y, c) as u16 + lay(x + 1, y, c) as u16 + lay(x, y + 1, c) as u16 + lay(x + 1, y + 1, c) as u16 + 2) / 4) as u8
         }).collect();
         let anh = AnhYuv { w, h: hh, y, uv };
-        let h = match h {
-            Some(h) => h,
-            None => crate::luoi::tim(&xam(&anh), k).ok_or("không thấy lưới trên ảnh mặt gỗ trống")?.h,
+        let luoi = match luoi {
+            Some(l) => l,
+            None => crate::luoi::tim(&xam(&anh), k).ok_or("không thấy lưới trên ảnh mặt gỗ trống")?,
         };
-        Ok(GoTrong { anh, h })
+        Ok(GoTrong { anh, luoi })
     }
 
     pub fn ghi(&self, tep: &Path) -> Result<(), String> {
@@ -61,9 +71,44 @@ impl GoTrong {
         e.write_header().and_then(|mut w| w.write_image_data(&d)).map_err(|e| e.to_string())
     }
 
-    /// Mặt gỗ trống nhìn từ thế mới: lưới nằm ở h, ảnh cỡ w x hh.
+    /// Tấm gỗ đang nằm xoay mấy góc vuông so với ảnh gỗ trống? Lưới xoay thế nào trông cũng vậy, nên phải so phần chữ in trên gỗ.
+    /// Trả về ma trận đổi toạ độ trên lưới `l` sang toạ độ trên lưới của ảnh gỗ trống, kèm ảnh gỗ trống nhìn từ thế này.
+    pub fn huong(&self, l: &Luoi, anh: &AnhYuv) -> (M3, AnhYuv) {
+        let (c, r) = (l.cot as f64, l.hang as f64);
+        let dau = if (l.cot, l.hang) == (self.luoi.cot, self.luoi.hang) { 0 } else { 1 };
+        let mut cac = [dau, dau + 2].map(|n| {
+            let q = xoay_vuong(n, c, r);
+            // toạ độ trên ảnh gỗ trống = q · toạ độ trên l, nên lưới nhìn từ thế này là l.h · q⁻¹
+            (q, self.nhin(&nhan(&l.h, &nghich_dao(&q)), anh.w, anh.h))
+        });
+        let hi = nghich_dao(&l.h);
+        let (a, b) = (&cac[0].1, &cac[1].1);
+        // chỉ xét những chỗ mà hai hướng trông khác nhau rõ
+        let ds: Vec<usize> = (0..anh.w * anh.h).step_by(3).filter(|&k| {
+            (a.y[k] as i32 - b.y[k] as i32).abs() > 25 && {
+                let (x, y) = chieu(&hi, (k % anh.w) as f64, (k / anh.w) as f64);
+                x > -LE && y > -LE && x < c + LE && y < r + LE
+            }
+        }).collect();
+        if ds.len() > 60 {
+            let lech = |t: &AnhYuv| {
+                // đèn sáng tối khác nhau: so theo tỉ lệ sáng chung
+                let mut g: Vec<f32> = ds.iter().map(|&k| (anh.y[k] as f32 - 15.0) / (t.y[k] as f32 - 15.0).max(1.0)).collect();
+                let n = g.len() / 2;
+                let g = *g.select_nth_unstable_by(n, f32::total_cmp).1;
+                ds.iter().map(|&k| (anh.y[k] as f32 - 15.0 - g * (t.y[k] as f32 - 15.0)).abs().min(40.0)).sum::<f32>()
+            };
+            if lech(b) < 0.9 * lech(a) {
+                cac.swap(0, 1);
+            }
+        }
+        let [t, _] = cac;
+        t
+    }
+
+    /// Mặt gỗ trống nhìn từ thế mới: lưới của ảnh gỗ trống nằm ở h, ảnh cỡ w x hh.
     pub fn nhin(&self, h: &M3, w: usize, hh: usize) -> AnhYuv {
-        let g = nhan(&self.h, &nghich_dao(h));
+        let g = nhan(&self.luoi.h, &nghich_dao(h));
         let a = &self.anh;
         let mut y = vec![0u8; w * hh];
         y.par_chunks_mut(w).enumerate().for_each(|(j, o)| {
@@ -126,12 +171,16 @@ pub struct Canh {
     pub chuan: Chuan,
     /// Phần ảnh đưa vào mạng đo độ sâu: x0, y0, rộng, cao
     pub khung_sau: [f64; 4],
+    /// Đổi toạ độ trên lưới này sang toạ độ gắn liền với tấm gỗ (theo ảnh gỗ trống)
+    pub den_go: M3,
     hi: M3,
 }
 
 impl Canh {
-    /// luoi, k: của phần ảnh đã cắt cỡ w x h.
-    pub fn moi(luoi: Luoi, k: &M3, w: usize, h: usize, go: &GoTrong) -> Canh {
+    /// luoi, k: của phần ảnh đã cắt `anh`.
+    pub fn moi(luoi: Luoi, k: &M3, anh: &AnhYuv, go: &GoTrong) -> Canh {
+        let (w, h) = (anh.w, anh.h);
+        let (den_go, nen) = go.huong(&luoi, anh);
         let (c, r) = (luoi.cot as f64, luoi.hang as f64);
         let goc: Vec<(f64, f64)> = [(-LE, -LE), (c + LE, -LE), (c + LE, r + LE), (-LE, r + LE)].iter().map(|&(x, y)| {
             let (u, v) = chieu(&luoi.h, x, y);
@@ -145,28 +194,49 @@ impl Canh {
         let giua = 0.5 * (chieu(&luoi.h, 0.0, 0.0).0 + chieu(&luoi.h, c, 0.0).0);
         Canh {
             tt: TuThe::tu_h(&luoi.h, k),
-            chuan: Chuan::moi(go.nhin(&luoi.h, w, h), vung),
+            chuan: Chuan::moi(nen, vung),
             khung_sau: [(giua - 0.5 * kw).clamp(0.0, w as f64 - kw), 0.0, kw, h as f64],
             hi: nghich_dao(&luoi.h),
-            luoi, w, h,
+            luoi, w, h, den_go,
         }
     }
 
-    /// Mảng này là tay, hoặc vật thò từ ngoài tấm gỗ vào. Chỉ chạm mép xa thì là vật cao, trừ khi có màu da.
-    pub fn la_ngoai(&self, m: &Manh) -> bool {
-        let (c, r) = (self.luoi.cot as f64, self.luoi.hang as f64);
-        let (mut gan, mut xa) = (0, 0);
-        let v = &m.vien[0];
-        for p in v {
+    /// Đổi toạ độ trên lưới của cảnh cũ sang lưới của cảnh này, với cùng một chỗ trên tấm gỗ.
+    pub fn tu(&self, cu: &Canh) -> M3 {
+        nhan(&nghich_dao(&self.den_go), &cu.den_go)
+    }
+
+    /// Mảng này là vật, là tay (hay thứ gì thò từ ngoài vào), hay chỉ là thứ nằm lấn ở rìa như cái kẹp của tấm gỗ?
+    pub fn xep(&self, m: &Manh) -> Loai {
+        let (c, r) = (self.luoi.cot as f64 + LE, self.luoi.hang as f64 + LE);
+        // vào sâu nhất bao nhiêu ô, và có chạm ba mép gần, trái, phải không
+        let (mut sau, mut gan, mut xa) = (0.0f64, 0, 0);
+        for p in &m.vien[0] {
             let (x, y) = chieu(&self.hi, p.0, p.1);
-            if y > r + LE - 0.2 {
-                xa += 1;
-            } else if x < -LE + 0.2 || x > c + LE - 0.2 || y < -LE + 0.2 {
+            let q = (x + LE).min(c - x).min(y + LE);
+            sau = sau.max(q.min(r - y));
+            if q < 0.45 {
                 gan += 1;
+            } else if r - y < 0.45 {
+                xa += 1;
             }
         }
-        gan > 4.max(v.len() / 25) || xa > 3 && m.da > 0.4
+        // chỉ chạm mép xa thì là vật cao đứng gần đó, trừ khi có màu da
+        if sau < 0.9 {
+            Loai::Ria
+        } else if !m.cham_mep || xa > gan && gan <= 4.max(m.vien[0].len() / 25) && !(m.da > 0.4 && sau > 1.5) {
+            Loai::Vat
+        } else {
+            Loai::Ngoai
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Loai {
+    Vat,
+    Ngoai,
+    Ria,
 }
 
 /// Cạnh khối vuông dùng để xét chuyển động (pixel).
@@ -181,70 +251,87 @@ pub struct Loc {
     h: usize,
     pub bw: usize,
     pub bh: usize,
+    /// Trung bình x 64
     y: Vec<u16>,
     uv: Vec<u16>,
-    truoc: Vec<i32>,
+    /// Mức sáng đã nhớ của mỗi khối
+    muc: Vec<f32>,
+    truoc: Vec<f32>,
     /// Khối này đã yên bao nhiêu khung
     pub yen: Vec<u16>,
+    /// Nhiễu theo thời gian của trung bình một khối (độ lệch chuẩn, nấc sáng). Phòng càng tối càng lớn
+    pub nhieu: f32,
 }
 
-/// Trung bình của khối đổi quá chừng này (đơn vị 1/64 nấc sáng) là có chuyển động.
-const NGUONG_DONG: i32 = 64 * 3;
+/// Khối đổi sáng quá chừng này nấc, và quá chừng này lần nhiễu, mới có thể là chuyển động.
+const DONG_IT_NHAT: f32 = 3.0;
+const DONG_NHIEU: f32 = 4.5;
 
 impl Loc {
+    /// Trung bình từng khối của lớp Y.
+    fn khoi(&self, a: &AnhYuv) -> Vec<f32> {
+        let (w, bw) = (self.w, self.bw);
+        let mut tb = vec![0f32; bw * self.bh];
+        tb.par_chunks_mut(bw).enumerate().for_each(|(j, tb)| {
+            let y = &a.y[j * O * w..((j + 1) * O * w).min(a.y.len())];
+            let mut s = vec![0u32; bw];
+            for r in y.chunks_exact(w) {
+                for (s, k) in s.iter_mut().zip(r.chunks(O)) {
+                    *s += k.iter().map(|v| *v as u32).sum::<u32>();
+                }
+            }
+            for (i, (t, s)) in tb.iter_mut().zip(s).enumerate() {
+                *t = s as f32 / ((y.len() / w) * (w - i * O).min(O)) as f32;
+            }
+        });
+        tb
+    }
+
     /// Thêm một khung. Trả về ảnh đã lọc.
     pub fn them(&mut self, a: &AnhYuv, ra: &mut AnhYuv) {
-        if (self.w, self.h) != (a.w, a.h) {
+        let dau = (self.w, self.h) != (a.w, a.h);
+        if dau {
             let (bw, bh) = (a.w.div_ceil(O), a.h.div_ceil(O));
-            *self = Loc { w: a.w, h: a.h, bw, bh, y: vec![0; a.w * a.h], uv: vec![0; a.w * a.h / 2], truoc: vec![-1 << 20; bw * bh], yen: vec![0; bw * bh] };
+            *self = Loc { w: a.w, h: a.h, bw, bh, y: vec![0; a.w * a.h], uv: vec![0; a.w * a.h / 2], muc: vec![-1e4; bw * bh], truoc: vec![], yen: vec![0; bw * bh], nhieu: 0.5 };
         }
+        let tb = self.khoi(a);
+        if !dau {
+            // khác nhau giữa hai khung liền nhau: phần lớn các khối nằm yên nên số ở giữa chính là nhiễu
+            let mut d: Vec<f32> = tb.iter().zip(&self.truoc).map(|(a, b)| (a - b).abs()).collect();
+            let n = d.len() / 2;
+            let g = *d.select_nth_unstable_by(n, f32::total_cmp).1 / 0.954;
+            self.nhieu += 0.1 * (g.min(3.0) - self.nhieu);
+        }
+        let nguong = DONG_IT_NHAT.max(DONG_NHIEU * self.nhieu);
+        // so với mức đã nhớ chứ không so khung liền trước: đổi từ từ vẫn nhận ra
+        let lech: Vec<f32> = tb.iter().zip(&self.muc).map(|(a, b)| (a - b).abs()).collect();
+        let (bw, bh) = (self.bw, self.bh);
+        for k in 0..bw * bh {
+            // nhiễu lẻ loi một khối thì bỏ qua; vật động thì ít nhất hai khối sát nhau cùng đổi
+            let dong = lech[k] > nguong && (lech[k] > 1.8 * nguong || {
+                let (i, j) = (k % bw, k / bw);
+                (j.saturating_sub(1)..(j + 2).min(bh)).any(|y| (i.saturating_sub(1)..(i + 2).min(bw)).any(|x| y * bw + x != k && lech[y * bw + x] > nguong))
+            });
+            if dong {
+                (self.yen[k], self.muc[k]) = (0, tb[k]);
+            } else {
+                self.yen[k] = self.yen[k].saturating_add(1);
+                self.muc[k] += (tb[k] - self.muc[k]) / (self.yen[k] + 1).min(16) as f32;
+            }
+        }
+        self.truoc = tb;
         (ra.w, ra.h) = (a.w, a.h);
         ra.y.resize(a.y.len(), 0);
         ra.uv.resize(a.uv.len(), 0);
-        let (w, bw) = (self.w, self.bw);
-        self.y.par_chunks_mut(w * O).zip(self.uv.par_chunks_mut(w * O / 2)).zip(ra.y.par_chunks_mut(w * O)).zip(ra.uv.par_chunks_mut(w * O / 2))
-            .zip(self.truoc.par_chunks_mut(bw)).zip(self.yen.par_chunks_mut(bw)).enumerate().for_each(|(j, (((((ty, tuv), ry), ruv), truoc), yen))| {
+        let w = self.w;
+        self.y.par_chunks_mut(w * O).zip(self.uv.par_chunks_mut(w * O / 2)).zip(ra.y.par_chunks_mut(w * O)).zip(ra.uv.par_chunks_mut(w * O / 2)).zip(self.yen.par_chunks(bw))
+            .enumerate().for_each(|(j, ((((ty, tuv), ry), ruv), yen))| {
                 let (sy, suv) = (&a.y[j * O * w..][..ty.len()], &a.uv[j * O * w / 2..][..tuv.len()]);
-                let hang = ty.len() / w;
-                for i in 0..bw {
-                    let (x0, x1) = (i * O, ((i + 1) * O).min(w));
-                    let s: u32 = (0..hang).map(|r| sy[r * w + x0..r * w + x1].iter().map(|v| *v as u32).sum::<u32>()).sum();
-                    let tb = (s * 64 / (hang * (x1 - x0)) as u32) as i32;
-                    yen[i] = if (tb - truoc[i]).abs() > NGUONG_DONG { 0 } else { yen[i].saturating_add(1) };
-                    // so với mức đã nhớ chứ không so khung liền trước: đổi từ từ vẫn nhận ra
-                    if yen[i] == 0 {
-                        truoc[i] = tb;
-                    } else {
-                        truoc[i] += (tb - truoc[i]) / 16;
-                    }
-                }
-                let chay = |t: &mut [u16], s: &[u8], r: &mut [u8], n: u16| {
-                    // t: trung bình x 64
-                    let n = (n + 1).min(DON) as i32;
-                    if n == 1 {
-                        for ((t, s), r) in t.iter_mut().zip(s).zip(r) {
-                            *t = (*s as u16) << 6;
-                            *r = *s;
+                for (t, s, r) in [(ty, sy, ry), (tuv, suv, ruv)] {
+                    for ((t, s), r) in t.chunks_exact_mut(w).zip(s.chunks_exact(w)).zip(r.chunks_exact_mut(w)) {
+                        for (((t, s), r), yen) in t.chunks_mut(O).zip(s.chunks(O)).zip(r.chunks_mut(O)).zip(yen) {
+                            tron(t, s, r, (yen + 1).min(DON));
                         }
-                    } else {
-                        let k = 65536 / n;
-                        for ((t, s), r) in t.iter_mut().zip(s).zip(r) {
-                            let v = *t as i32 + ((((*s as i32) << 6) - *t as i32) * k >> 16);
-                            *t = v as u16;
-                            *r = ((v + 32) >> 6).min(255) as u8;
-                        }
-                    }
-                };
-                for r in 0..hang {
-                    for i in 0..bw {
-                        let (x0, x1) = (i * O, ((i + 1) * O).min(w));
-                        chay(&mut ty[r * w + x0..r * w + x1], &sy[r * w + x0..r * w + x1], &mut ry[r * w + x0..r * w + x1], yen[i]);
-                    }
-                }
-                for r in 0..hang / 2 {
-                    for i in 0..bw {
-                        let (x0, x1) = (i * O, ((i + 1) * O).min(w));
-                        chay(&mut tuv[r * w + x0..r * w + x1], &suv[r * w + x0..r * w + x1], &mut ruv[r * w + x0..r * w + x1], yen[i]);
                     }
                 }
             });
@@ -253,6 +340,24 @@ impl Loc {
     /// Mọi khối trong khung pixel này đã yên ít nhất mấy khung.
     pub fn yen_trong(&self, x0: usize, y0: usize, x1: usize, y1: usize) -> u16 {
         (y0 / O..(y1.div_ceil(O)).min(self.bh)).flat_map(|j| (x0 / O..(x1.div_ceil(O)).min(self.bw)).map(move |i| j * self.bw + i)).map(|k| self.yen[k]).min().unwrap_or(0)
+    }
+}
+
+/// Trung bình trượt của n khung: t += (s - t) / n, với t là trung bình x 64.
+#[inline]
+fn tron(t: &mut [u16], s: &[u8], r: &mut [u8], n: u16) {
+    if n <= 1 {
+        for ((t, s), r) in t.iter_mut().zip(s).zip(r) {
+            *t = (*s as u16) << 6;
+            *r = *s;
+        }
+        return;
+    }
+    let k = 65536 / n as i32;
+    for ((t, s), r) in t.iter_mut().zip(s).zip(r) {
+        let v = *t as i32 + ((((*s as i32) << 6) - *t as i32) * k >> 16);
+        *t = v as u16;
+        *r = ((v + 32) >> 6).min(255) as u8;
     }
 }
 
@@ -287,6 +392,28 @@ mod thu {
     }
 
     #[test]
+    fn phong_toi_khong_tuong_nham_la_dong() {
+        // nhiễu của phòng tối: cả khối cùng dao động cỡ 1 nấc, không chỉ từng pixel
+        let (w, h) = (320, 240);
+        let mut n = 7u64;
+        let mut ngau = || {
+            n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (0..4).map(|i| (n >> (8 * i + 30) & 255) as f32 / 255.0 - 0.5).sum::<f32>() * 1.73
+        };
+        let (mut l, mut ra, mut dong) = (Loc::default(), AnhYuv::default(), 0);
+        for i in 0..200 {
+            let muc: Vec<f32> = (0..(w / 8) * (h / 8)).map(|_| ngau()).collect();
+            let a = AnhYuv { w, h, y: (0..w * h).map(|k| (90.0 + muc[k / w / 8 * (w / 8) + k % w / 8] + 0.8 * ngau()).round() as u8).collect(), uv: vec![128; w * h / 2] };
+            l.them(&a, &mut ra);
+            if i > 20 {
+                dong += l.yen.iter().filter(|y| **y == 0).count();
+            }
+        }
+        assert!((0.6..1.6).contains(&l.nhieu), "{}", l.nhieu);
+        assert!(dong <= 4, "{dong} khối bị tưởng nhầm là động trong 180 khung");
+    }
+
+    #[test]
     fn anh_go_trong_dua_ve_goc_nhin_moi() {
         let tt = crate::khop::camera_thu();
         let h = tt.h_tai(0.0);
@@ -298,7 +425,8 @@ mod thu {
         };
         let (s, c) = 0.1f64.sin_cos();
         let h2 = nhan(&h, &[c, -s, 0.4, s, c, -0.3, 0.0, 0.0, 1.0]);
-        let (a, b) = (GoTrong { anh: ve(&h), h }, ve(&h2));
+        let luoi = |h: M3| Luoi { h, cot: 19, hang: 26 };
+        let (a, b) = (GoTrong { anh: ve(&h), luoi: luoi(h) }, ve(&h2));
         let r = a.nhin(&h2, 1200, 800);
         let hi = nghich_dao(&h2);
         let (mut e, mut n) = (0.0, 0);
@@ -310,5 +438,18 @@ mod thu {
             }
         }
         assert!(e / (n as f64) < 0.8, "{}", e / n as f64);
+        // nhận ra tấm gỗ đã bị xoay nửa vòng, hay xoay vuông góc
+        assert!((a.huong(&luoi(h2), &b).0[0] - 1.0).abs() < 1e-9);
+        for (n, cot, hang) in [(1, 26, 19), (2, 19, 26), (3, 26, 19)] {
+            let q = xoay_vuong(n, cot as f64, hang as f64);
+            // tấm gỗ xoay quanh tâm: lưới mới đặt lại trục theo hướng nhìn
+            let l = Luoi { h: nhan(&h, &[1.0, 0.0, 9.5 - cot as f64 / 2.0, 0.0, 1.0, 13.0 - hang as f64 / 2.0, 0.0, 0.0, 1.0]), cot, hang };
+            let nhin = ve(&nhan(&l.h, &nghich_dao(&q)));
+            let (t, nen) = a.huong(&l, &nhin);
+            assert!(t.iter().zip(&q).all(|(a, b)| (a - b).abs() < 1e-9), "{n}: {t:?}");
+            let (u, v) = chieu(&l.h, 8.0, 9.0);
+            let k = v as usize * 1200 + u as usize;
+            assert!((nen.y[k] as i32 - nhin.y[k] as i32).abs() < 6);
+        }
     }
 }

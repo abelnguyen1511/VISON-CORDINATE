@@ -66,7 +66,7 @@ impl Bang {
         let (t, d) = (&self.nut[jy * self.nx..], &self.nut[(jy + 1) * self.nx..]);
         let giua = |i: usize| (t[i].0 + (d[i].0 - t[i].0) / O as i32 * ty, t[i].1 + (d[i].1 - t[i].1) / O as i32 * ty);
         // chỗ nào chắc chắn nằm trong ảnh thì khỏi kiểm tra từng pixel
-        let trong = |p: (i32, i32)| p.0 >= 0 && p.1 >= 0 && (p.0 >> 16) < a.w as i32 - 2 && (p.1 >> 16) < a.h as i32 - 2;
+        let trong = |p: (i32, i32)| p.0 >= 0 && p.1 >= 0 && (p.0 >> 16) < a.w as i32 - 1 && (p.1 >> 16) < a.h as i32 - 1;
         let mut p = giua(0);
         for (i, o) in o.chunks_mut(O * C).enumerate() {
             let q = giua(i + 1);
