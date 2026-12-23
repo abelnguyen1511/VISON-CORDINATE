@@ -16,16 +16,15 @@ có vạch 0 lệch 0,7 ô so với góc lưới nên số trên thước không
 
 ## Dùng
 
-- Lần đầu, hoặc khi đổi đèn, dời tấm gỗ: lấy hết vật ra rồi bấm **Tấm gỗ đang trống** để máy nhớ mặt gỗ lúc trống.
+- Không cần chụp trước tấm gỗ lúc trống. Đổi đèn cũng không sao.
 - Dời tấm gỗ hay camera thì máy tự tìm lại lưới; muốn làm ngay thì bấm **Tìm lại lưới**.
 - Bấm vào hình để đọc toạ độ một điểm bất kỳ trên mặt gỗ.
 - Chương trình khác lấy số ở `/api/trang_thai` (JSON, mục `vat`: `so`, `x`, `y`, `rong`, đơn vị ô).
 
 ## Giới hạn
 
-Toạ độ là tâm chỗ vật đứng trên mặt gỗ. Camera nhìn xiên nên phần chân khuất phía sau vật phải suy ra từ hình dáng. Thử với vật
-ảo đặt lên ảnh thật (`python3 kiem_tra.py`), lệch trung vị: X dưới 0,4 ô; Y 0,1 tới 0,6 ô với vật nhỏ, khoảng 1,2 ô với vật to và
-dẹt như điện thoại. Chưa so với vật thật.
+Toạ độ là tâm chỗ vật đứng trên mặt gỗ. Camera nhìn xiên nên phần chân khuất phía sau vật phải suy ra từ hình dáng: X lệch dưới
+0,3 ô, còn Y thường lệch 0,1 tới 1,1 ô và có lúc lệch vài ô. Số đo đầy đủ ở [docs/moc-1-toa-do-2d.md](docs/moc-1-toa-do-2d.md).
 
 - Vật nhỏ hơn khoảng 5 mm, hoặc cùng màu với gỗ, thì có thể không thấy.
 - Hai vật chạm nhau hoặc che nhau thì bị tính là một.
