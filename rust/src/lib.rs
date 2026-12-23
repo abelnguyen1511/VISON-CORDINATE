@@ -7,5 +7,7 @@ pub mod gia_lap;
 pub mod hinh_hoc;
 pub mod hinh_vat;
 pub mod khop;
+pub mod luoi;
 pub mod mat_na;
+pub mod meo;
 pub mod tach;

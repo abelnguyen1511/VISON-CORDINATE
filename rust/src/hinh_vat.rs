@@ -1,7 +1,7 @@
 //! Hình 3D cuối cùng của vật: một khối cơ bản nếu khớp, không thì ghép vài khối. Một mảng mặt nạ có thể là nhiều vật che nhau: tách ra.
 use crate::ghep::{cach, khop_ghep, loc};
 use crate::hinh_hoc::chieu;
-use crate::khop::{khop, la_coc, CaiDat, GocNhin, Khoi, CAC_DANG};
+use crate::khop::{khop, khop_lai, Cham, la_coc, CaiDat, GocNhin, Khoi, CAC_DANG};
 
 /// Bản đồ cột trên mặt gỗ, ô nhỏ cạnh `buoc`. Đỉnh 0 là trống.
 #[derive(Clone, Debug, Default)]
@@ -66,8 +66,14 @@ const CAN_GHEP: f64 = 3.0;
 
 /// Dựng hình của một vật đã biết chắc là một vật. Góc đầu tiên là góc mới nhất.
 pub fn dung_hinh(goc: &[GocNhin], cd: CaiDat) -> Option<HinhVat> {
-    let don = *khop(goc, cd, &CAC_DANG).first()?;
+    let ks = khop(goc, cd, &CAC_DANG);
+    let mut don = *ks.first()?;
     let sai = goc[0].m.sai(cd.sai_mep);
+    if don.lech_bong > CAN_GHEP * sai {
+        if let Some(k) = khop_lai(&Cham::moi(goc, cd), &ks).filter(|k| k.lech < don.lech - 0.5) {
+            don = la_coc(goc, &k).unwrap_or(k);
+        }
+    }
     if don.lech_bong > CAN_GHEP * sai {
         if let Some(g) = khop_ghep(goc, cd, &don, 3) {
             let mut cac = g.cac;

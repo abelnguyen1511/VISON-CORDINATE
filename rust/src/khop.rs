@@ -453,6 +453,9 @@ impl Default for CaiDat {
     }
 }
 
+/// Tâm của vật được ra ngoài lưới tối đa chừng này ô (phần gỗ không có lưới).
+const LE_GO: f64 = 3.0;
+
 /// Các khối đã đứng sẵn, nhìn từ một góc: bóng của chúng, và độ cao chỗ gặp đầu tiên của từng tia (NaN là trượt).
 #[derive(Clone, Debug, Default)]
 pub struct San {
@@ -537,8 +540,11 @@ impl<'a> Cham<'a> {
                     bao_loi(&mut q)
                 };
                 let ((a, b), (c, d)) = (g.m.trung(&dg), g.m.trung(&giao_loi(&mieng(k.p[3]), &mieng(0.0))));
-                if c + d < 0.01 * g.m.dien_tich {
-                    return (999.0, 1.0, 1.0, 3.0);
+                // không thấy lỗ thì nó là trụ đặc, không phải vòng: phạt tăng dần để còn dò ngược lại được
+                let thieu = 1.0 - (c + d) / (0.01 * g.m.dien_tich);
+                if thieu > 0.0 {
+                    let hut = (k.p[3] * (g.o[0] - k.p[0]).hypot(g.o[1] - k.p[1]) / g.o[2] / (2.0 * k.p[4]) - 1.0).max(0.0);
+                    e += 6.0 * thieu + 20.0 * hut;
                 }
                 (a - c, b - d)
             } else {
@@ -566,7 +572,8 @@ impl<'a> Cham<'a> {
             }
             let he = if b > 1e-6 { (a / b).clamp(0.4, 2.5) } else { 1.0 };
             let h = san.map_or(k.cao(), |s| s.cao.max(k.cao()));
-            let s = 0.06 + self.cd.sai_cao * h;
+            // sai số tính theo độ cao mạng đo được, rồi mới nhân hệ số chung: nếu không thì cứ ép khối dẹt xuống là sai số nhỏ đi
+            let s = 0.06 * he + self.cd.sai_cao * h;
             let mut r = 0.0;
             for (z, (_, do_)) in z[..n].iter().zip(&g.tia) {
                 if !z.is_nan() {
@@ -579,6 +586,9 @@ impl<'a> Cham<'a> {
             he_ra = he;
         }
         e /= self.goc.len() as f64;
+        // vật phải đứng trên tấm gỗ
+        let ngoai = k.p[..2].iter().map(|v| (-LE_GO - v).max(v - crate::luoi::COT as f64 - LE_GO)).fold(0.0, f64::max);
+        e += 4.0 * ngoai;
         if matches!(dang, Dang::BauDuc | Dang::Vom) {
             e += self.cd.tron * (k.p[3] / k.p[4]).ln().powi(2);
         }
@@ -754,7 +764,7 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
     };
     let hs: Vec<f64> = hs.into_iter().map(|h| h.min(0.8 * g.o[2])).collect();
     let mut viec: Vec<(Dang, Vec<f64>)> = vec![];
-    let co_lo = g.m.co_lo();
+    let lo = g.m.lo();
     for (i, &h0) in hs.iter().enumerate() {
         // vật mảnh mà chiều cao hơi dư là giao của hai mặt phẳng rỗng: hạ dần xuống
         let Some((h, [x, y, t, l, w, s])) = (0..7).map(|k| h0 * 0.8f64.powi(k)).find_map(|h| chan_tho(g, h).map(|c| (h, c))) else { continue };
@@ -770,8 +780,17 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
                     }
                 }
                 Dang::Tru => viec.push((d, vec![x, y, r, h])),
-                // chỉ thử vòng khi mặt nạ có lỗ thật
-                Dang::Vong if co_lo => viec.push((d, vec![x, y, (0.5 * (l * w).sqrt()).max(r), h, 0.35 * (l * w).sqrt()])),
+                // Chỉ thử vòng khi mặt nạ có lỗ thật. Chỗ nhìn lọt qua lỗ là phần chung của miệng trên và miệng dưới, hai miệng này lệch nhau
+                // h x (xa / cao của camera): từ bề ngang của phần chung suy ngược ra cỡ lỗ
+                Dang::Vong if lo.is_some() => {
+                    let xa = (g.o[0] - x).hypot(g.o[1] - y);
+                    let (nua, lech) = (0.5 * lo.unwrap() * xa.hypot(g.o[2]) / g.tt.k[0], 0.5 * h * xa / g.o[2]);
+                    let ngoai = (0.5 * (l * w).sqrt()).max(r);
+                    for he in [1.0, 0.7] {
+                        let q = nua.hypot(he * lech);
+                        viec.push((d, vec![x, y, ngoai.max(q + 0.15), he * h, q]));
+                    }
+                }
                 Dang::Nam => viec.push((d, vec![x, y, t, l, (w.min(h) / 2.0).max(0.08)])),
                 Dang::Non => viec.push((d, vec![x, y, r * 1.15, r * 0.4, h])),
                 Dang::BauDuc if i == 0 => viec.push((d, vec![x, y, t, l * 1.1, w * 1.1, h])),
@@ -785,14 +804,16 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
             }
         }
     }
-    // tâm và cỡ của vật tròn suy thẳng từ bề ngang trên ảnh
-    let (mut a, mut b) = (usize::MAX, 0);
+    // Tâm và cỡ của vật tròn suy thẳng từ bề ngang trên ảnh
+    let (mut a, mut b, mut tren, mut duoi) = (usize::MAX, 0, usize::MAX, 0);
     let (mut su, mut sv) = (0.0, 0.0);
     for j in 0..g.m.h {
         for i in 0..g.m.w {
             if g.m.m[j * g.m.w + i] > 0 {
                 a = a.min(i);
                 b = b.max(i);
+                tren = tren.min(j);
+                duoi = j;
                 su += i as f64;
                 sv += j as f64;
             }
@@ -806,6 +827,33 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
         let t = (r - g.o[2]) / d[2];
         x = [g.o[0] + t * d[0], g.o[1] + t * d[1], r];
         r = (rong / 2.0 * t / g.tt.k[0]).min(0.4 * g.o[2]);
+    }
+    // Vật đứng có đáy sâu cỡ bề ngang: mép dưới của mặt nạ là chỗ chạm gỗ gần nhất, mép trên là vành xa của nắp. Tính ra được chỗ đứng và
+    // chiều cao mà không cần mạng đo độ sâu. Vật cao rất cần điểm xuất phát này: độ cao sai 10% đã làm chỗ đứng lệch tới 5 ô
+    let (gan, dinh) = (g.tt.tia(u, (g.m.y0 + duoi as i32) as f64 + 0.5), g.tt.tia(u, (g.m.y0 + tren as i32) as f64 - 0.5));
+    if gan[2] < -1e-6 {
+        let ng = |d: &V3| d[0].hypot(d[1]);
+        let (d0, e) = (g.o[2] * ng(&gan) / -gan[2], [gan[0] / ng(&gan), gan[1] / ng(&gan)]);
+        let mut q = 1.0;
+        for _ in 0..6 {
+            let z = g.tt.chieu3(&[g.o[0] + e[0] * (d0 + q), g.o[1] + e[1] * (d0 + q), 0.0]).2;
+            q = (rong / 2.0 * z / g.tt.k[0]).clamp(0.08, 8.0);
+        }
+        let h = g.o[2] + dinh[2] / ng(&dinh) * (d0 + 2.0 * q);
+        if h > 0.1 && h < 0.88 * g.o[2] {
+            let (x, y, t) = (g.o[0] + e[0] * (d0 + q), g.o[1] + e[1] * (d0 + q), e[1].atan2(e[0]));
+            for &d in dangs {
+                match d {
+                    Dang::Tru => viec.push((d, vec![x, y, q, h])),
+                    Dang::Non => viec.push((d, vec![x, y, q, q * 0.6, h])),
+                    Dang::Hop => {
+                        viec.push((d, vec![x, y, t, 1.9 * q, 1.9 * q, h]));
+                        viec.push((d, vec![x, y, t + 0.6, 1.6 * q, 1.4 * q, h]));
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
     for &d in dangs {
         match d {
@@ -825,10 +873,13 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
         .collect();
     so.sort_by(|a, b| a.2.total_cmp(&b.2));
     let tran = so.first().map_or(0.0, |t| t.2) + 12.0;
-    let mut dem = 0;
+    // dáng nào còn hy vọng cũng giữ ít nhất một bản: kẻo vài bản gần giống nhau của cùng một dáng chiếm hết chỗ
+    let (mut dem, mut co) = (0, vec![]);
     so.retain(|t| {
         dem += 1;
-        dem <= 3 || (dem <= 9 && t.2 < tran)
+        let moi = !co.contains(&t.0);
+        co.push(t.0);
+        dem <= 3 || (t.2 < tran && (moi || dem <= 7))
     });
     let mut kq: Vec<Khoi> = so
         .par_iter()
@@ -864,6 +915,22 @@ pub fn khop_c(c: &Cham, dangs: &[Dang]) -> Vec<Khoi> {
         }
     }
     kq
+}
+
+/// Chưa dáng nào khớp thì có thể bộ tìm mắc kẹt: dò lại từng dáng bằng bước lớn. Trả về khối tốt nhất.
+pub fn khop_lai(c: &Cham, ks: &[Khoi]) -> Option<Khoi> {
+    use rayon::prelude::*;
+    ks.par_iter().filter(|k| k.dang != Dang::Coc).map(|k| {
+        let mut k = *k;
+        for he in [1.5, -1.0, 0.7, -0.35] {
+            let (x, _) = c.chinh(k.dang, &k.p[..k.dang.so_ts()], he, 300);
+            let t = c.xong(k.dang, &x);
+            if t.lech < k.lech {
+                k = t;
+            }
+        }
+        k
+    }).min_by(|a, b| a.lech.total_cmp(&b.lech))
 }
 
 /// Cốc và trụ đặc cho cùng một bóng, chỉ khác ở miệng: xét riêng miệng, nếu rỗng thì trả về khối cốc.

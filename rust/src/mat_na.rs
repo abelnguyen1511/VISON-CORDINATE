@@ -84,11 +84,12 @@ impl MatNa {
         Some(MatNa::moi(x0, y0, ww, hh, m, ro))
     }
 
-    /// Có lỗ thủng nhìn thấy mặt gỗ bên trong không (lỗ ít nhất 1,5% diện tích).
-    pub fn co_lo(&self) -> bool {
+    /// Lỗ thủng lớn nhất mà qua đó nhìn thấy mặt gỗ (ít nhất 1,5% diện tích): bề ngang của nó, theo pixel.
+    pub fn lo(&self) -> Option<f64> {
         let khong: Vec<u8> = self.m.iter().zip(&self.ro).map(|(m, r)| (*m == 0 && *r > 0) as u8).collect();
         let (_, v) = crate::anh::danh_so(&khong, self.w, self.h, false);
-        v.iter().any(|v| v.x0 > 0 && v.y0 > 0 && v.x1 < self.w && v.y1 < self.h && v.n as f64 > 0.015 * self.dien_tich)
+        v.iter().filter(|v| v.x0 > 0 && v.y0 > 0 && v.x1 < self.w && v.y1 < self.h && v.n as f64 > 0.015 * self.dien_tich)
+            .max_by_key(|v| v.n).map(|v| (v.x1 - v.x0) as f64)
     }
 
     #[inline]

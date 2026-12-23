@@ -216,7 +216,8 @@ impl Sau {
         let q = self.q_tai(u, v).max(1e-4);
         let (o, d) = (self.tt.tam(), self.tt.tia(u, v));
         let (x, y) = (o[0] + d[0] / q, o[1] + d[1] / q);
-        if x < -le || y < -le || x > self.cot + le || y > self.hang + le {
+        // phía gần thì nới rộng: tia nhìn tới chỗ cao gần như nằm ngang, độ cao sai 1 ô đã đẩy điểm lùi về phía camera 4 ô
+        if x < -le || y < -8.0 || x > self.cot + le || y > self.hang + le {
             return -1.0;
         }
         o[2] + d[2] / q
