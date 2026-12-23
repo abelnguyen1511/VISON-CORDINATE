@@ -87,7 +87,7 @@ pub unsafe extern "C" fn kh_khop(goc: *const *mut GocNhin, n: i32, cd: *const f6
 
 /// Dựng hình 3D của vật trên lưới cột (x0, y0, buoc, nx, ny): mỗi cột là đoạn [đáy, đỉnh], đỉnh <= đáy là trống.
 /// ts: 12 số: khối cơ bản khớp nhất (9 số như `kh_khop`), lệch bóng, lệch độ cao, lệch của dáng được chọn.
-/// kieu: -1 tự chọn dáng; 0, 1, 2 ép dùng khối cơ bản, lăng trụ, trường độ cao. Trả về dáng: 0..6 khối cơ bản, 10 lăng trụ, 11 trường độ cao, -1 không dựng được.
+/// kieu: -1 tự chọn dáng; 0, 1, 2 ép dùng khối cơ bản, lăng trụ, trường độ cao. Trả về dáng: 0..8 khối cơ bản, 10 lăng trụ, 11 trường độ cao, -1 không dựng được.
 /// # Safety
 /// goc: n con trỏ do `kh_goc` tạo, bị lấy đi và xoá luôn; day, dinh: đủ nx*ny số.
 #[no_mangle]

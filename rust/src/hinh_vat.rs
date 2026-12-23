@@ -130,8 +130,7 @@ fn cham_lang_tru(g: &GocNhin, b: &BanDo, h: f64, cd: &CaiDat) -> (f64, f64) {
     let he = if c > 1e-6 { (a / c).clamp(0.4, 2.5) } else { 1.0 };
     let s = 0.06 + cd.sai_cao * h;
     let r: f64 = z.iter().zip(&g.tia).map(|(z, (_, d))| z.map_or(3.0, |z| ((z - he * d).abs() / s).min(3.0))).sum::<f64>() / n as f64;
-    let sh = cd.sai_he + 0.12 / h.max(0.1);
-    (truot as f64 / n as f64 + cd.tin_cao * (r + 0.5 * (he.ln() / sh).powi(2).min(9.0)), he)
+    (truot as f64 / n as f64 + cd.tin_cao * (r + cd.lech_he(he, h)), he)
 }
 
 fn lang_tru(g: &GocNhin, cd: &CaiDat) -> Option<(BanDo, f64)> {

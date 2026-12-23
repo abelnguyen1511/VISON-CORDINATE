@@ -4,7 +4,7 @@
 //! khớp độ cao đo được; dáng nào còn lệch ít nhất thì nhận. Mạng đo độ cao hay sai theo một hệ số chung cho cả vật, nên chỉ dùng
 //! hình dạng của bản đồ độ cao và cho hệ số đó xê dịch, chứ không tin thẳng từng con số.
 use crate::hinh_hoc::{cham, TuThe, V3};
-use crate::mat_na::{bao_loi, MatNa};
+use crate::mat_na::{bao_loi, giao_loi, MatNa};
 
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -23,17 +23,24 @@ pub enum Dang {
     Non = 5,
     /// x, y, góc, dài, rộng, cao (nửa trên của khối bầu dục, đáy phẳng)
     Vom = 6,
+    /// x, y, bán kính, cao (trụ rỗng lòng, hở trên, thành dày THANH)
+    Coc = 7,
+    /// x, y, bán kính ngoài, cao, bán kính lỗ (thủng suốt, nhìn thấy mặt gỗ qua lỗ)
+    Vong = 8,
 }
 
-pub const CAC_DANG: [Dang; 7] = [Dang::Hop, Dang::Tru, Dang::Cau, Dang::BauDuc, Dang::Nam, Dang::Non, Dang::Vom];
+/// Bề dày thành cốc (ô): từ một góc nhìn không đo được nên lấy cỡ thường gặp.
+pub const THANH: f64 = 0.3;
+
+pub const CAC_DANG: [Dang; 9] = [Dang::Hop, Dang::Tru, Dang::Cau, Dang::BauDuc, Dang::Nam, Dang::Non, Dang::Vom, Dang::Coc, Dang::Vong];
 
 impl Dang {
     pub fn so_ts(self) -> usize {
         match self {
             Dang::Hop | Dang::BauDuc | Dang::Vom => 6,
-            Dang::Tru => 4,
+            Dang::Tru | Dang::Coc => 4,
             Dang::Cau => 3,
-            Dang::Nam | Dang::Non => 5,
+            Dang::Nam | Dang::Non | Dang::Vong => 5,
         }
     }
     /// Tham số thứ i có phải là độ dài (phải dương) không.
@@ -53,6 +60,8 @@ impl Dang {
             Dang::Nam => 0.008,
             Dang::Non => 0.012,
             Dang::Vom => 0.016,
+            Dang::Coc => 0.010,
+            Dang::Vong => 0.014,
         }
     }
 }
@@ -90,10 +99,19 @@ impl Khoi {
         }
     }
 
+    /// Bán kính phần rỗng bên trong (0 là đặc).
+    pub fn lo(&self) -> f64 {
+        match self.dang {
+            Dang::Coc => (self.p[2] - THANH).max(0.0),
+            Dang::Vong => self.p[4],
+            _ => 0.0,
+        }
+    }
+
     pub fn cao(&self) -> f64 {
         match self.dang {
             Dang::Hop | Dang::BauDuc | Dang::Vom => self.p[5],
-            Dang::Tru => self.p[3],
+            Dang::Tru | Dang::Coc | Dang::Vong => self.p[3],
             Dang::Cau => 2.0 * self.p[2],
             Dang::Nam => 2.0 * self.p[4],
             Dang::Non => self.p[4],
@@ -114,8 +132,8 @@ impl Khoi {
                     ra.push([x, y, p[5]]);
                 }
             }
-            Dang::Tru | Dang::Non => {
-                let (r1, r2, h) = if self.dang == Dang::Tru { (p[2], p[2], p[3]) } else { (p[2], p[3], p[4]) };
+            Dang::Tru | Dang::Non | Dang::Coc | Dang::Vong => {
+                let (r1, r2, h) = if self.dang == Dang::Non { (p[2], p[3], p[4]) } else { (p[2], p[2], p[3]) };
                 for (c, s) in vong() {
                     ra.push([p[0] + r1 * c, p[1] + r1 * s, 0.0]);
                     ra.push([p[0] + r2 * c, p[1] + r2 * s, h]);
@@ -191,14 +209,22 @@ impl Khoi {
                 let z = o[2] + (-bb - s.max(0.0).sqrt()) / aa * d[2];
                 (s > 0.0 && z >= -1e-6).then_some(z.max(0.0))
             }
-            Dang::Tru | Dang::Non => {
-                let (r1, r2, h) = if self.dang == Dang::Tru { (p[2], p[2], p[3]) } else { (p[2], p[3], p[4]) };
+            Dang::Tru | Dang::Non | Dang::Coc | Dang::Vong => {
+                let (r1, r2, h) = if self.dang == Dang::Non { (p[2], p[3], p[4]) } else { (p[2], p[2], p[3]) };
                 let (x, y) = (o[0] - p[0], o[1] - p[1]);
                 // nắp trên
                 let t = (h - o[2]) / d[2];
                 let (a, b) = (x + t * d[0], y + t * d[1]);
                 if t > 0.0 && a * a + b * b <= r2 * r2 {
-                    return Some(h);
+                    let q = self.lo();
+                    if a * a + b * b >= q * q {
+                        return Some(h);
+                    }
+                    // chui qua miệng: gặp thành trong phía xa, hoặc đáy
+                    let (aa, bb, cc) = (d[0] * d[0] + d[1] * d[1], x * d[0] + y * d[1], x * x + y * y - q * q);
+                    let z = o[2] + (-bb + (bb * bb - aa * cc).max(0.0).sqrt()) / aa * d[2];
+                    let day = if self.dang == Dang::Coc { THANH.min(0.3 * h) } else { 0.0 };
+                    return if z > day { Some(z) } else { (day > 0.0).then_some(day) };
                 }
                 // mặt bên: bán kính giảm đều theo độ cao
                 let k = (r2 - r1) / h;
@@ -246,7 +272,16 @@ impl Khoi {
                 let (s, c) = p[2].sin_cos();
                 ((dx * c + dy * s).abs() <= p[3] / 2.0 && (dy * c - dx * s).abs() <= p[4] / 2.0).then_some((0.0, p[5]))
             }
-            Dang::Tru => (dx * dx + dy * dy <= p[2] * p[2]).then_some((0.0, p[3])),
+            Dang::Tru | Dang::Coc | Dang::Vong => {
+                let (r, q) = (dx.hypot(dy), self.lo());
+                if r > p[2] {
+                    None
+                } else if r >= q {
+                    Some((0.0, p[3]))
+                } else {
+                    (self.dang == Dang::Coc).then_some((0.0, THANH.min(0.3 * p[3])))
+                }
+            }
             Dang::Cau | Dang::BauDuc | Dang::Vom => {
                 let (a, b, h, g, zt) = self.truc();
                 let (s, c) = g.sin_cos();
@@ -343,6 +378,15 @@ pub struct CaiDat {
     pub phat_truong: f64,
 }
 
+impl CaiDat {
+    /// Hệ số chung `he` khác thường tới mức nào với vật cao h. Đo trên 175 vật ảo: mạng hay cho dư khoảng 10%; vật cao thì hệ số ổn định,
+    /// vật thấp thì tản rộng vì sai số cố định cỡ 1 mm của mạng.
+    pub fn lech_he(&self, he: f64, h: f64) -> f64 {
+        let s = 0.55 * self.sai_he + 0.25 / (h + 0.5);
+        0.5 * ((he / 0.9).ln() / s).powi(2).min(9.0)
+    }
+}
+
 impl Default for CaiDat {
     fn default() -> Self {
         CaiDat { tin_cao: 0.06, sai_cao: 0.08, sai_he: 0.18, tron: 0.012, phat_lang_tru: 0.035, phat_truong: 0.075 }
@@ -365,6 +409,9 @@ impl Cham<'_> {
         if dang == Dang::Non {
             p[3] = p[3].max(0.02);
         }
+        if dang == Dang::Vong {
+            p[4] = p[4].min(p[2] - 0.08).max(0.03);
+        }
         p
     }
 
@@ -382,7 +429,18 @@ impl Cham<'_> {
                 (u, v)
             }));
             let dg = bao_loi(&mut self.q);
-            let l = g.m.lech(&dg);
+            let l = if dang == Dang::Vong {
+                // nhìn thấy mặt gỗ qua lỗ: chỗ miệng trên và miệng dưới của lỗ chồng lên nhau
+                let mieng = |z: f64| -> Vec<(f64, f64)> {
+                    let mut q = vong().iter().map(|(c, s)| g.tt.chieu3(&[k.p[0] + k.p[4] * c, k.p[1] + k.p[4] * s, z])).map(|t| (t.0, t.1)).collect();
+                    bao_loi(&mut q)
+                };
+                let lo = giao_loi(&mieng(k.p[3]), &mieng(0.0));
+                let ((a, b), (c, d)) = (g.m.trung(&dg), g.m.trung(&lo));
+                1.0 - (a - c) / (b - d + g.m.dien_tich - (a - c)).max(1e-9)
+            } else {
+                g.m.lech(&dg)
+            };
             e += l;
             bong += l;
             if g.tia.is_empty() {
@@ -415,9 +473,7 @@ impl Cham<'_> {
             }
             r = (r + 3.0 * truot as f64) / n as f64;
             cao += r;
-            // vật thấp thì sai số cố định cỡ 1 mm của mạng làm hệ số không còn ý nghĩa
-            let sh = self.cd.sai_he + 0.12 / k.cao().max(0.1);
-            e += self.cd.tin_cao * (r + 0.5 * (he.ln() / sh).powi(2).min(9.0));
+            e += self.cd.tin_cao * (r + self.cd.lech_he(he, k.cao()));
             he_ra = he;
         }
         e /= self.goc.len() as f64;
@@ -551,6 +607,7 @@ pub fn khop(goc: &[GocNhin], cd: CaiDat, dangs: &[Dang]) -> Vec<Khoi> {
     };
     let hs: Vec<f64> = hs.into_iter().map(|h| h.min(0.8 * g.o[2])).collect();
     let mut viec: Vec<(Dang, Vec<f64>)> = vec![];
+    let co_lo = g.m.co_lo();
     for (i, &h0) in hs.iter().enumerate() {
         // vật mảnh mà chiều cao hơi dư là giao của hai mặt phẳng rỗng: hạ dần xuống
         let Some((h, [x, y, t, l, w, s])) = (0..7).map(|k| h0 * 0.8f64.powi(k)).find_map(|h| chan_tho(g, h).map(|c| (h, c))) else { continue };
@@ -566,6 +623,9 @@ pub fn khop(goc: &[GocNhin], cd: CaiDat, dangs: &[Dang]) -> Vec<Khoi> {
                     }
                 }
                 Dang::Tru => viec.push((d, vec![x, y, r, h])),
+                Dang::Coc if r > 1.2 && h > 1.0 => viec.push((d, vec![x, y, r, h])),
+                // chỉ thử vòng khi mặt nạ có lỗ thật
+                Dang::Vong if co_lo => viec.push((d, vec![x, y, (0.5 * (l * w).sqrt()).max(r), h, 0.35 * (l * w).sqrt()])),
                 Dang::Nam => viec.push((d, vec![x, y, t, l, (w.min(h) / 2.0).max(0.08)])),
                 Dang::Non => viec.push((d, vec![x, y, r * 1.15, r * 0.4, h])),
                 Dang::BauDuc if i == 0 => viec.push((d, vec![x, y, t, l * 1.1, w * 1.1, h])),
@@ -658,9 +718,9 @@ mod thu {
             let (a, b) = (dg[i], dg[(i + 1) % dg.len()]);
             (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.0
         });
-        let nhan: Vec<u8> = (0..w * h).map(|i| trong((i % w) as f64, (i / w) as f64) as u8).collect();
-        let m = MatNa::tu_nhan(&nhan, w, h, 1, 4).unwrap();
         let o = tt.tam();
+        let nhan: Vec<u8> = (0..w * h).map(|i| ((i % w) as f64, (i / w) as f64)).map(|(x, y)| (trong(x, y) && (k.lo() == 0.0 || k.gap(&o, &tt.tia(x, y)).is_some())) as u8).collect();
+        let m = MatNa::tu_nhan(&nhan, w, h, 1, 4).unwrap();
         let cao: Vec<f32> = (0..m.w * m.h)
             .map(|i| k.gap(&o, &tt.tia((m.x0 + (i % m.w) as i32) as f64, (m.y0 + (i / m.w) as i32) as f64)).unwrap_or(0.0) as f32 * sai as f32)
             .collect();
@@ -678,6 +738,8 @@ mod thu {
             (Dang::Non, [13.0, 8.0, 2.0, 0.6, 3.5, 0.0]),
             (Dang::BauDuc, [10.0, 11.0, 0.4, 4.0, 2.8, 1.8]),
             (Dang::Vom, [9.0, 12.0, 0.5, 7.0, 5.0, 2.6]),
+            (Dang::Coc, [9.0, 12.0, 3.0, 7.0, 0.0, 0.0]),
+            (Dang::Vong, [11.0, 9.0, 4.0, 1.5, 2.6, 0.0]),
         ] {
             let that = Khoi { dang, p, lech: 0.0, he: 1.0, lech_bong: 0.0, lech_cao: 0.0 };
             // mạng đo độ cao dư 20%: phải tự chỉnh lại được

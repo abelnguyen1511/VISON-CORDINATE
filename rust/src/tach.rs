@@ -266,7 +266,7 @@ pub fn keo_mep(a: &AnhYuv, c: &Chuan, lech_uv: (f32, f32), vien: &[(f64, f64)], 
         p.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)));
     }
     // làm trơn bậc thang của lưới pixel
-    let r = (n / 24).clamp(1, 3);
+    let r = (n / 24).clamp(1, 2);
     let tron = |p: &[(f64, f64)], r: usize| -> Vec<(f64, f64)> {
         (0..n).map(|i| {
             let (mut x, mut y, mut t) = (0.0, 0.0, 0.0);

@@ -9,7 +9,7 @@ from mo_phong import _p, _so
 _so.kh_goc.restype = C.c_void_p
 _so.kh_khop.restype = C.c_int
 _so.kh_hinh.restype = C.c_int
-TEN = ("hộp", "trụ", "cầu", "bầu dục", "trụ nằm", "nón", "vòm")
+TEN = ("hộp", "trụ", "cầu", "bầu dục", "trụ nằm", "nón", "vòm", "cốc", "vòng")
 DANG = {**dict(enumerate(TEN)), 10: "lăng trụ", 11: "trường cao", -1: "không"}
 CAI_DAT = dict(tin_cao=.06, sai_cao=.08, sai_he=.18, tron=.012, phat_lang_tru=.035, phat_truong=.075)
 
@@ -23,9 +23,9 @@ def goc(H, K, nhan, so, cao=None):
 
 def khop(cac_goc, cd=None):
     """[(tên dáng, 6 tham số, độ lệch, hệ số độ cao)], tốt nhất trước."""
-    a, ra = (C.c_void_p * len(cac_goc))(*cac_goc), np.zeros((7, 9))
+    a, ra = (C.c_void_p * len(cac_goc))(*cac_goc), np.zeros((9, 9))
     c = None if cd is None else _p(np.array(cd, np.float64))
-    n = _so.kh_khop(a, len(cac_goc), c, _p(ra), 7)
+    n = _so.kh_khop(a, len(cac_goc), c, _p(ra), 9)
     return [(TEN[int(r[0])], r[1:7].copy(), r[7], r[8]) for r in ra[:n]]
 
 
@@ -43,6 +43,10 @@ def hinh(cac_goc, V, kieu=-1, **cd):
 def dac(ten, p, V):
     """Khối đặc trên lưới ô nhỏ của vùng V."""
     x, y, z = V.x, V.y, (np.arange(V.nz) + .5) * BUOC
+    if ten in ("cốc", "vòng"):
+        r = np.hypot(x - p[0], y - p[1])
+        lo = p[2] - .3 if ten == "cốc" else p[4]
+        return V.cot(r < p[2], np.where(r > lo, p[3], .3 if ten == "cốc" else -1.)) & ((r > lo) | (ten == "cốc"))[None]
     if ten == "trụ":
         return V.cot(np.hypot(x - p[0], y - p[1]) < p[2], p[3])
     if ten == "nón":
@@ -54,6 +58,8 @@ def dac(ten, p, V):
     u, v = (x - p[0]) * c + (y - p[1]) * s, (y - p[1]) * c - (x - p[0]) * s
     if ten == "hộp":
         return V.cot((np.abs(u) < p[3] / 2) & (np.abs(v) < p[4] / 2), p[5])
+    if ten == "vòm":
+        return ((2 * u / p[3]) ** 2 + (2 * v / p[4]) ** 2)[None] + (z[:, None, None] / p[5]) ** 2 < 1
     if ten == "bầu dục":
         return ((2 * u / p[3]) ** 2 + (2 * v / p[4]) ** 2)[None] + (2 * z[:, None, None] / p[5] - 1) ** 2 < 1
     return (np.where(np.abs(u) < p[3] / 2, v ** 2, np.inf))[None] + (z[:, None, None] - p[4]) ** 2 < p[4] ** 2

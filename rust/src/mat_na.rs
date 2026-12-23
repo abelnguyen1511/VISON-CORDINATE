@@ -72,6 +72,13 @@ impl MatNa {
         Some(MatNa::moi(x0, y0, ww, hh, m, ro))
     }
 
+    /// Có lỗ thủng nhìn thấy mặt gỗ bên trong không (lỗ ít nhất 1,5% diện tích).
+    pub fn co_lo(&self) -> bool {
+        let khong: Vec<u8> = self.m.iter().zip(&self.ro).map(|(m, r)| (*m == 0 && *r > 0) as u8).collect();
+        let (_, v) = crate::anh::danh_so(&khong, self.w, self.h, false);
+        v.iter().any(|v| v.x0 > 0 && v.y0 > 0 && v.x1 < self.w && v.y1 < self.h && v.n as f64 > 0.015 * self.dien_tich)
+    }
+
     #[inline]
     pub fn co(&self, u: f64, v: f64) -> bool {
         let (i, j) = ((u + 0.5).floor() as i32 - self.x0, (v + 0.5).floor() as i32 - self.y0);
@@ -171,6 +178,31 @@ pub fn bao_loi(p: &mut Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     kq
 }
 
+/// Phần chung của hai đa giác lồi (cùng chiều đi).
+pub fn giao_loi(a: &[(f64, f64)], b: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let mut kq = a.to_vec();
+    for i in 0..b.len() {
+        let (p, q) = (b[i], b[(i + 1) % b.len()]);
+        let ben = |t: (f64, f64)| (q.0 - p.0) * (t.1 - p.1) - (q.1 - p.1) * (t.0 - p.0);
+        let cu = std::mem::take(&mut kq);
+        for j in 0..cu.len() {
+            let (s, e) = (cu[j], cu[(j + 1) % cu.len()]);
+            let (ds, de) = (ben(s), ben(e));
+            if ds >= 0.0 {
+                kq.push(s);
+            }
+            if (ds > 0.0 && de < 0.0) || (ds < 0.0 && de > 0.0) {
+                let t = ds / (ds - de);
+                kq.push((s.0 + t * (e.0 - s.0), s.1 + t * (e.1 - s.1)));
+            }
+        }
+        if kq.len() < 3 {
+            return vec![];
+        }
+    }
+    kq
+}
+
 #[cfg(test)]
 mod thu {
     use super::*;
@@ -193,6 +225,15 @@ mod thu {
         assert!((c - 49.0).abs() < 0.3 && (r - 49.0).abs() < 0.3, "{c} {r}");
         let nguoc = [tg[2], tg[1], tg[0]];
         assert!((a.trung(&nguoc).0 - c).abs() < 1e-6);
+    }
+
+    #[test]
+    fn giao_hai_hinh_vuong() {
+        let v = |x: f64| vec![(x, x), (x + 2.0, x), (x + 2.0, x + 2.0), (x, x + 2.0)];
+        let g = giao_loi(&v(0.0), &v(1.0));
+        let s: f64 = (0..g.len()).map(|i| g[i].0 * g[(i + 1) % g.len()].1 - g[(i + 1) % g.len()].0 * g[i].1).sum::<f64>() / 2.0;
+        assert!((s - 1.0).abs() < 1e-9, "{g:?}");
+        assert!(giao_loi(&v(0.0), &v(5.0)).is_empty());
     }
 
     #[test]
