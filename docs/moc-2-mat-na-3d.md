@@ -22,19 +22,20 @@ tay:
 | Lệch chiều cao | 1 mm | trên 1 mm |
 | Bề mặt lệch | 0,4 mm | trên 1,0 mm |
 
-Không sót vật nào trong 164 vật này; trên cả bộ đề báo thừa 4 vật. So với cột mốc 1 (kéo mặt nạ 2D lên một chiều cao): IoU 3D từ 0,47 lên 0,92.
+Không sót vật nào trong 164 vật này; trên cả bộ đề báo thừa 4 vật. So với cột mốc 1 (kéo mặt nạ 2D lên một chiều cao): IoU 3D từ
+0,47 lên 0,92.
 
-Vật thật không có số đo chuẩn để chấm. Trên 5 cảnh thật thử được, cả hai tai nghe lần nào cũng thấy; tai nghe sau dựng thành
-hộp cỡ 1,9 x 1,9 x 0,9 cm, tai nghe trước thành trụ nằm dài 1,5 tới 1,8 cm, bán kính 0,7 cm, xê dịch giữa các cảnh dưới 0,3 cm.
+Vật thật không có số đo chuẩn để chấm. Trên 5 cảnh thật thử được, cả hai tai nghe lần nào cũng thấy; tai nghe sau dựng thành hộp
+cỡ 1,9 x 1,9 x 0,9 cm, tai nghe trước thành trụ nằm dài 1,5 tới 1,8 cm, bán kính 0,7 cm, xê dịch giữa các cảnh dưới 0,3 cm.
 
 ## Cách làm
 
-1. **Tách vật khỏi gỗ** (`rust/src/tach.rs`): so ảnh với ảnh tấm gỗ trống đã nắn về đúng góc nhìn. Dùng 4 dấu hiệu: lệch màu, ngả đỏ,
-   sáng tối so với chung quanh, mất nét kẻ. Mép vật được kéo về đúng chỗ đổi màu, tới phần lẻ của pixel.
-2. **Ước lượng độ cao** (`cpp/mang.cpp`, `do_cao.rs`): mạng Depth Anything V2 bản mét, cỡ 518 x 392, chạy TensorRT. Mạng hay sai
+1. **Tách vật khỏi gỗ** (`rust/src/tach.rs`): so ảnh với ảnh tấm gỗ trống đã nắn về đúng góc nhìn. Dùng 4 dấu hiệu: lệch màu, ngả
+   đỏ, sáng tối so với chung quanh, mất nét kẻ. Mép vật được kéo về đúng chỗ đổi màu, tới phần lẻ của pixel.
+2. **Ước lượng độ cao** (`cpp/mang.cpp`, `do_sau.rs`): mạng Depth Anything V2 bản mét, cỡ 518 x 392, chạy TensorRT. Mạng hay sai
    theo một hệ số chung nên phải chỉnh cho mặt gỗ nằm đúng Z = 0; độ cao chỉ dùng để chọn dáng, không tin từng con số.
-3. **Khớp khối** (`khop.rs`): thử 10 dáng (hộp, trụ, cầu, bầu dục, trụ nằm, nón cụt, vòm, cốc, vòng, nêm). Mỗi dáng được chỉnh tới khi
-   bóng của nó trùng mặt nạ và mặt nhìn thấy khớp độ cao. Dáng lệch ít nhất thì nhận.
+3. **Khớp khối** (`khop.rs`): thử 10 dáng (hộp, trụ, cầu, bầu dục, trụ nằm, nón cụt, vòm, cốc, vòng, nêm). Mỗi dáng được chỉnh tới
+   khi bóng của nó trùng mặt nạ và mặt nhìn thấy khớp độ cao. Dáng lệch ít nhất thì nhận.
 4. **Ghép và tách** (`ghep.rs`): bóng còn lệch nhiều thì ghép 2, 3 khối; nếu đó là nhiều vật che nhau thì tách ra từng vật.
 
 ## Các cách đã thử
@@ -57,6 +58,10 @@ Bảng 1: 14 cách, chấm với mặt nạ chuẩn để chỉ so khâu dựng 
 | **C. Trọn dây chuyền (Rust)** | **0,92 / 0,61** | **0,96 / 0,84** | **0,6 / 2,1** | **0,0 / 1,0** | **0,4 / 1,0** | **0,45** |
 | D. Lăng trụ đáy bất kỳ (Rust) | 0,40 / 0,17 | 0,56 / 0,42 | 6,0 / 15,6 | 5,0 / 12,0 | 3,1 / 7,3 | 0,35 |
 | E. Trường độ cao (Rust) | 0,46 / 0,30 | 0,55 / 0,39 | 4,2 / 11,3 | 2,0 / 4,0 | 2,6 / 7,2 | 0,35 |
+
+![Bốn cách dựng trên cùng một vật, nhìn từ bên hông](anh/so_cach_3d.jpg)
+
+Xanh là phần trùng khối đúng, đỏ là phần lố ra ngoài, nét đen là viền khối đúng. Vẽ bằng `thu_nghiem/ve_so_cach.py`.
 
 Các cách 3, 4, 7 là bản nháp Python chỉ có vài dáng; A là cùng ý với 7 nhưng đủ 10 dáng, phạt dáng nhiều tham số và cho hệ số độ
 cao xê dịch. Phần hơn nằm ở đó chứ không phải ở Rust.
@@ -99,8 +104,60 @@ Bảng 4: tách vật khỏi gỗ (IoU mặt nạ giữa / xấu 20% / xấu 5%)
 | So ảnh gỗ trống, đặt lại mép | 0,91 / 0,82 / 0,74 | 2,70 | 43 |
 | **So ảnh gỗ trống, 4 dấu hiệu, kéo mép (Rust)** | **0,98 / 0,97 / 0,94** | **0,39** | **0** |
 
-Bảng 4 đo trên nửa số cảnh. Ảnh gỗ trống cố ý lệch 0,3 pixel và có nhiễu riêng như ngoài đời. Đổi độ sáng, màu đèn thì cách cuối giữ
-nguyên kết quả, còn cách "đặt lại mép" tụt xuống 0,89 / 0,74 / 0,53 và 423 vật ma.
+Bảng 4 đo trên nửa số cảnh. Ảnh gỗ trống cố ý lệch 0,3 pixel và có nhiễu riêng như ngoài đời. Đổi độ sáng, màu đèn thì cách cuối
+giữ nguyên kết quả, còn cách "đặt lại mép" tụt xuống 0,89 / 0,74 / 0,53 và 423 vật ma.
+
+## Làm thêm sau thẻ này
+
+Các phần dưới đây có trong bản hiện tại, không có trong thẻ `moc-2-mat-na-3d`. Chấm lại cả bộ đề bằng bản hiện tại:
+
+| | Lúc gắn thẻ | Bản hiện tại |
+|---|---|---|
+| Khối trùng khối thật, giữa / nhóm xấu 20% | 0,92 / 0,62 | 0,92 / 0,58 |
+| Chân vật trùng chân thật | 0,95 / 0,83 | 0,95 / 0,84 |
+| Lệch tâm, mm | 0,6 / 2,1 | 0,6 / 2,0 |
+| Mặt nạ trùng vật thật trên ảnh, giữa / xấu 5% | 0,98 / 0,94 | 0,98 / 0,94 |
+| Vật cùng màu gỗ, mặt nạ thấy được (gỗ và vật sáng như nhau) | 0,22 | **0,93** |
+| Hộp đặt thẳng hàng được nhận đúng là hộp | 71/80 | **76/80** |
+
+Tuỳ loại vật, bản hiện tại, số giữa:
+
+| Loại vật | Khối trùng khối thật | Lệch tâm |
+|---|---|---|
+| 16 loại dáng đơn giản: hộp, lon, pin, bi, nêm, nón, ốc, bút, chuột, nắp chai… | 0,85 tới 0,99 | 0,1 tới 2,2 mm |
+| Khối chữ L | 0,68 | 3,2 mm |
+| Cốc, cốc có quai | 0,66 và 0,56 | 1,1 và 2,7 mm |
+| Tai nghe | 0,38 | 3,5 mm |
+| Mạch điện mỏng | 0,29 | 1,8 mm |
+
+**Vật cùng màu gỗ.** Khối gỗ, bìa carton không khác màu nền nên bốn dấu hiệu trên đều im. Dấu hiệu thứ năm: đường kẻ in trên gỗ
+vẫn hiện rõ trong bóng đổ, nhưng mất hẳn khi có vật đè lên. Phần mặt nạ thấy được, vật đúng màu gỗ, ở sáu mức sáng:
+
+| Vật sáng bằng mấy lần gỗ | 0,35 | 0,45 | 0,6 | 0,8 | 1,0 | 1,2 |
+|---|---|---|---|---|---|---|
+| Trước | 0,83 | 0,47 | 0,00 | 0,02 | 0,22 | 0,33 |
+| **Có dấu hiệu đường kẻ** | **0,86** | **0,91** | **0,88** | **0,94** | **0,93** | **0,93** |
+
+Dấu hiệu này đòi ảnh gỗ trống trùng khít với khung hình: lệch 1 pixel còn dùng được, lệch 3 pixel thì hỏng. Vì vậy máy đo lại lưới
+mỗi khi tấm gỗ vừa nằm yên trở lại.
+
+**Nếp gấp.** Ranh giới giữa mặt trên và mặt bên của hộp là một nét sáng tối thấy được trên ảnh. Bắt cạnh của hình 3D trùng với nét
+đó thì hộp ít bị nhầm sang dáng khác hơn. Chọn mức tin nếp gấp, chấm trên 80 hộp đặt thẳng hàng và 40 trụ nằm:
+
+| Mức tin | Hộp đúng | Trụ nằm đúng | IoU 3D trung bình |
+|---|---|---|---|
+| 0 (không dùng) | 71/80 | 39/40 | 0,786 |
+| **1 (đang dùng)** | **76/80** | **39/40** | **0,785** |
+| 2 | 77/80 | 38/40 | 0,776 |
+| 3 | 77/80 | 38/40 | 0,775 |
+| 4 | 78/80 | 37/40 | |
+
+**Bóng rất đậm**, tối đi 60 tới 70%, không còn thành vật: bóng chỉ làm giảm độ sáng, màu gần như giữ nguyên, và đường kẻ trong
+bóng vẫn còn.
+
+**Vật thật, 40 lần chụp** hai tai nghe nằm yên: lần nào cũng thấy đúng 2 vật, đúng dáng. Tai nghe sau là hộp 1,8 x 1,8 x 1,0 cm,
+chỗ đứng xê dịch giữa các lần 0,1 mm chiều ngang và 1,2 mm chiều xa gần (lệch chuẩn). Tai nghe trước là trụ nằm dài 1,4 cm, bán
+kính 0,7 cm, xê dịch 0,1 và 0,4 mm.
 
 ## Yếu ở đâu
 
@@ -128,4 +185,5 @@ Bộ đề là ảnh thật của tấm gỗ nên không đưa vào git (có th�
 - Khoét khối từ nhiều góc: [Space Carving](https://www.cs.toronto.edu/%7Ekyros/pubs/00.ijcv.carve.pdf)
 - Hộp 3D từ một ảnh nhờ mặt phẳng: [CubeSLAM](https://arxiv.org/pdf/1806.00557)
 - Khớp dáng theo bóng và độ sâu: [SDFit](https://arxiv.org/pdf/2409.16178)
-- Mạng độ sâu trên Jetson: [Depth Anything 3 ROS2 cho Jetson](https://discourse.openrobotics.org/t/release-gerdsenais-depth-anything-3-ros2-wrapper-with-real-time-tensorrt-for-jetson/52364)
+- Mạng độ sâu trên Jetson: [Depth Anything 3 ROS2 cho
+  Jetson](https://discourse.openrobotics.org/t/release-gerdsenais-depth-anything-3-ros2-wrapper-with-real-time-tensorrt-for-jetson/52364)
