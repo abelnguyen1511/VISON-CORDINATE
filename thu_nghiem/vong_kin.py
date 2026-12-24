@@ -97,6 +97,7 @@ class MayAnh(threading.Thread):
             # đo trên camera thật: trong bóng chỉ độ sáng giảm, U V gần như giữ nguyên, tức là ba kênh cùng bớt đi một lượng
             go = self.nen[o] - (self.dam * b * self.nen_xam[o])[..., None]
             a[o] = np.clip(kinh * rgb[o][..., ::-1] + (1 - kinh) * go + .5, 0, 255).astype(np.uint8)
+        self.vat = vat
         return a
 
     def run(self):
@@ -122,7 +123,7 @@ class MayAnh(threading.Thread):
             with self.khoa:
                 d.qpos[:] = self.d.qpos
             anh = self.ghep(*self.ve(d))[::-1]
-            self.xem = anh
+            self.xem = anh, self.vat[::-1]
             try:
                 self.ra.write(struct.pack("<d", t0) + nhieu(anh).tobytes())
                 self.ra.flush()
@@ -163,6 +164,41 @@ class MatMay:
         return o.vi_tri[i, :2].astype(float), float(o.goc[i]), o.kich_thuoc[i], o.tinh_trang[i] != 3
 
 
+def ve_tam(anh, vat, o, dich):
+    """Một ô của hình minh hoạ: ảnh tam-go nhận được, đè lên là thứ AI đọc được (hộp bao, vận tốc) và đích. Ngoài tấm gỗ thì che đi, kẻo lộ khung
+    cảnh phòng."""
+    from ve_hinh import che
+    p2 = 2 * np.eye(3)
+    p2[2, 2] = 1
+    a = cv2.resize(che(anh, H, COT, HANG, vat > 0), None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+
+    def chieu(q):
+        q = (np.atleast_2d(q) / .01 + [COT / 2, HANG / 2, 0]) @ R.T + t.ravel()
+        q = q @ (p2 @ K).T
+        return np.round(q[:, :2] / q[:, 2:] * 16).astype(np.int32)
+
+    def net(q, mau, day=3):
+        cv2.polylines(a, [chieu(q)], False, (255, 255, 255), day + 4, cv2.LINE_AA, 4)
+        cv2.polylines(a, [chieu(q)], False, mau, day, cv2.LINE_AA, 4)
+    g = np.linspace(0, 2 * np.pi, 40)
+    for r in (.006, .012):
+        net(np.c_[dich[0] + r * np.cos(g), dich[1] + r * np.sin(g), 0 * g], (40, 40, 220))
+    i = int(np.flatnonzero(o.mat_na)[0])
+    h8 = o.hop8[i]                                                              # 8 góc: bit 0, 1, 2 là trục x, y, z của vật
+    for j in range(8):
+        for b in (1, 2, 4):
+            if not j & b:
+                net(h8[[j, j | b]], (70, 200, 40))
+    v = o.van_toc[i]
+    if np.linalg.norm(v[:2]) > .005:
+        c = np.array([*o.vi_tri[i][:2], o.vi_tri[i][2] * 2])
+        dau = c + [*v[:2] * .8, 0]
+        u = (dau - c) / np.linalg.norm(dau - c) * .006
+        net([c, dau], (230, 120, 20), 4)
+        net([dau - u + [-u[1], u[0], 0], dau, dau - u + [u[1], -u[0], 0]], (230, 120, 20), 4)
+    return a
+
+
 def dieu_khien(p, goc, co, dich, tay):
     """Vận tốc của tay đẩy (m/s). p, goc, co: chỗ đứng, góc, cỡ của vật; tay: chỗ đầu tay (robot nào cũng tự biết tay mình ở đâu)."""
     d = dich - p
@@ -196,7 +232,7 @@ def chinh():
     a.add_argument("--dam", type=float, default=.3, help="bóng đổ tối đi mấy phần (mặc định 0,3)")
     a.add_argument("--gat", action="store_true", help="bóng đổ sắc cạnh như dưới một ngọn đèn nhỏ")
     a.add_argument("--mau", default=".85 .32 .08", help="màu vật: ba số 0..1, hay `go` là đúng màu tấm gỗ")
-    a.add_argument("--anh", help="lưu một ảnh lúc đang đẩy")
+    a.add_argument("--anh", help="lưu ba ảnh lúc đang đẩy tới đích thứ hai, kèm những gì AI đọc được")
     a.add_argument("--nhat-ky", help="ghi nhật ký của tam-go")
     c = a.parse_args()
     m = mujoco.MjModel.from_xml_string(CANH)
@@ -224,7 +260,7 @@ def chinh():
             time.sleep(.05)
     else:
         nhin = MatThat(d)
-    ket, lech, mat = [], [], 0
+    ket, lech, mat, tam_anh = [], [], 0, []
     BUOC, ke = .01, time.monotonic()
     for k in range(c.dich):
         with khoa:
@@ -255,8 +291,8 @@ def chinh():
             with khoa:
                 d.ctrl[:] = np.clip(d.ctrl + np.clip(v, -.15, .15) * BUOC, tay - .01, tay + .01)
                 mujoco.mj_step(m, d, round(BUOC / m.opt.timestep))
-            if c.anh and p and k == 1 and .5 < time.monotonic() - t0 < 2.5:
-                cv2.imwrite(c.anh, may.xem)
+            if c.anh and p and k == 1 and time.monotonic() - t0 > .2 * len(tam_anh) and (o3 := nhin.qs.doc()) is not None and o3.mat_na.any():
+                tam_anh.append((*may.xem, o3, dich))
             ke += BUOC
             time.sleep(max(ke - time.monotonic(), 0))
             if time.monotonic() - ke > .1:
@@ -266,6 +302,14 @@ def chinh():
         cuoi = np.linalg.norm(d.qpos[:2] - dich) * 1e3
         ket.append((cuoi, (xong or time.monotonic()) - t0, xong is not None))
         print(f"  đích {k + 1}: từ xa {np.linalg.norm(dich - dau) * 1e3:.0f} mm, {'tới sau' if xong else 'HẾT GIỜ'} {ket[-1][1]:.1f} giây, thật sự cách đích {cuoi:.1f} mm", flush=True)
+    if tam_anh:
+        dau = next(i for i, x in enumerate(tam_anh) if np.linalg.norm(x[2].van_toc[x[2].mat_na > 0][0, :2]) > .02)
+        a = [ve_tam(*tam_anh[i]) for i in (dau, (dau + len(tam_anh)) // 2, -1)]
+        # cắt quanh tấm gỗ, ba ô cạnh nhau
+        g = np.array([[x, y, 1.] for x in (-1, COT + 1) for y in (-1, HANG + 1)]) @ H.T
+        g = g[:, :2] / g[:, 2:] * 2
+        x0, y0, x1, y1 = [int(v) for v in np.clip([g[:, 0].min(), g[:, 1].min() - 130, g[:, 0].max(), g[:, 1].max()], 0, [2 * w, 2 * h] * 2)]
+        cv2.imwrite(c.anh, cv2.resize(np.hstack([x[y0:y1, x0:x1] for x in a]), None, fx=.42, fy=.42, interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, 88])
     r = np.array([x[0] for x in ket])
     print(f"{c.nhin}{' không bù trễ' if c.khong_doan else ''}: tới đích {sum(x[2] for x in ket)}/{len(ket)}, sai lúc dừng giữa {np.median(r):.1f} mm, lớn nhất {r.max():.1f} mm, trung bình {np.mean([x[1] for x in ket]):.1f} giây mỗi đích")
     print(f"vị trí AI đọc được lệch vị trí thật ngay lúc đó: giữa {np.median(lech) * 1e3:.2f} mm, 95 % {np.percentile(lech, 95) * 1e3:.2f} mm; không thấy vật {mat * BUOC:.1f} giây")
