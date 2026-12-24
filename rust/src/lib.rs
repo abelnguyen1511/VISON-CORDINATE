@@ -19,6 +19,7 @@ pub mod mat_na;
 pub mod meo;
 pub mod mjcf;
 pub mod nep;
+pub mod nhan_lai;
 pub mod quan_sat;
 pub mod quanh_go;
 pub mod tach;
