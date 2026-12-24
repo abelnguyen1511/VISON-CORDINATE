@@ -358,3 +358,31 @@ pub fn ghi(nguon: &mut dyn Nguon, ra: &Path, n: usize) -> Result<(), String> {
     std::fs::write(ra.join("mo_ta.json"), j.to_string()).map_err(|e| e.to_string())?;
     loi.map_or(Ok(()), Err)
 }
+
+#[cfg(test)]
+mod thu {
+    use super::*;
+
+    #[test]
+    fn luc_chup_lay_theo_dau_thoi_gian_cua_khung() {
+        // nguồn sống như camera, nhưng khung phải đợi hai khung sau tới rồi mới ra khỏi ống (67 ms): lúc chụp phải lùi về trước đúng chừng đó
+        let o = Ong::mo("videotestsrc is-live=true pattern=black ! video/x-raw,format=NV12,width=322,height=240,framerate=30/1 ! \
+                         queue min-threshold-buffers=3 ! appsink name=ra max-buffers=1 drop=true sync=false").unwrap();
+        let mut luc = vec![];
+        for _ in 0..12 {
+            let nhan = std::cell::Cell::new(0.0);
+            let co = o.lay(true, &mut |y, uv, t| {
+                nhan.set(bay_gio());
+                assert_eq!((y.w, y.h, uv.w, uv.h), (322, 240, 161, 120));
+                assert!(y.buoc >= 322 && y.d.len() >= y.buoc * 239 + 322 && uv.d.len() >= uv.buoc * 119 + 322);
+                luc.push((t, bay_gio() - t));
+            }).unwrap();
+            assert!(co);
+        }
+        // bỏ mấy khung đầu lúc ống còn đang đầy dần
+        for c in luc[3..].windows(2) {
+            assert!((c[1].0 - c[0].0 - 1.0 / 30.0).abs() < 0.012, "{luc:?}");
+            assert!((0.06..0.12).contains(&c[1].1), "{luc:?}");
+        }
+    }
+}

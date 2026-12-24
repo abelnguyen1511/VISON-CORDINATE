@@ -10,7 +10,7 @@ mod web;
 use may::{CauHinh, May, Xuat};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tam_go::hinh_hoc::M3;
 use tam_go::quan_sat::HoSo;
@@ -45,10 +45,18 @@ Khác:
 
 static DUNG: AtomicBool = AtomicBool::new(false);
 
+/// Lúc nhận tín hiệu dừng đầu tiên (ms, CLOCK_MONOTONIC), 0 là chưa.
+static LUC_DUNG: AtomicU64 = AtomicU64::new(0);
+
 extern "C" fn bao_dung(_: i32) {
-    // bấm lần thứ hai thì thoát ngay
-    if DUNG.swap(true, Ordering::SeqCst) {
-        unsafe { libc::_exit(130) };
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    let ms = t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000;
+    match LUC_DUNG.compare_exchange(0, ms, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => DUNG.store(true, Ordering::SeqCst),
+        // bấm lần nữa thì thoát ngay, nhưng lệnh `timeout` gửi hai tín hiệu liền nhau: đó vẫn chỉ là một lần
+        Err(dau) if ms > dau + 500 => unsafe { libc::_exit(130) },
+        Err(_) => {}
     }
 }
 
