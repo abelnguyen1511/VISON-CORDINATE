@@ -5,10 +5,6 @@ Ngày 23/12/2026, thẻ git `moc-2-mat-na-3d`. Quay lại đúng bản này: `gi
 Từ một camera nhìn xiên xuống tấm gỗ, máy dựng ra khối đặc của từng vật: chỗ nào trong không gian phía trên lưới là vật, chỗ nào
 trống. Đơn vị vẫn là ô (1 ô = 1 cm): X sang phải, Y ra xa, Z đi lên khỏi mặt gỗ.
 
-![Khung dây máy dựng, vẽ đè lên vật ảo](anh/moc2_vat_ao.jpg)
-
-![Hai tai nghe thật: ảnh gốc và khung dây máy dựng](anh/moc2_vat_that.jpg)
-
 ## Kết quả
 
 Trên 124 cảnh vật ảo đặt lên ảnh chụp thật của tấm gỗ (21 loại vật, 164 vật không bị che), từ ảnh vào tới khối ra, không ai chỉ
@@ -58,8 +54,6 @@ Bảng 1: 14 cách, chấm với mặt nạ chuẩn để chỉ so khâu dựng 
 | **C. Trọn dây chuyền (Rust)** | **0,92 / 0,61** | **0,96 / 0,84** | **0,6 / 2,1** | **0,0 / 1,0** | **0,4 / 1,0** | **0,45** |
 | D. Lăng trụ đáy bất kỳ (Rust) | 0,40 / 0,17 | 0,56 / 0,42 | 6,0 / 15,6 | 5,0 / 12,0 | 3,1 / 7,3 | 0,35 |
 | E. Trường độ cao (Rust) | 0,46 / 0,30 | 0,55 / 0,39 | 4,2 / 11,3 | 2,0 / 4,0 | 2,6 / 7,2 | 0,35 |
-
-![Bốn cách dựng trên cùng một vật, nhìn từ bên hông](anh/so_cach_3d.jpg)
 
 Xanh là phần trùng khối đúng, đỏ là phần lố ra ngoài, nét đen là viền khối đúng. Vẽ bằng `thu_nghiem/ve_so_cach.py`.
 

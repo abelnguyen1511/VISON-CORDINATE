@@ -5,8 +5,6 @@ Ngày 24/12/2026, thẻ git `moc-3-input-cho-ai`. Quay lại đúng bản này: 
 Chương trình `tam-go` theo từng vật trên tấm gỗ ở 30 hình/giây, rồi đưa cho AI vị trí, hướng, cỡ, vận tốc và mặt nạ 3D của chúng,
 đúng hệ trục, đơn vị và thứ tự mà AI đã quen lúc train. Đổi sang AI khác thì đổi một tệp hồ sơ, không phải sửa mã.
 
-![Bộ điều khiển đẩy hộp tới đích, chỉ nhìn qua tam-go](anh/moc3_vong_kin.jpg)
-
 ## Nối AI của bạn vào
 
 **1. Chọn hồ sơ** gần nhất với chỗ AI được train, trong thư mục `ho_so/`:
@@ -129,8 +127,6 @@ Gõ sai tên mục là chương trình báo ngay, không lặng lẽ bỏ qua.
 khung/giây như từ camera. Mọi số lấy từ chương trình chạy thật trên Jetson, trong lúc chương trình 2D cũ vẫn chạy bên cạnh.
 
 **Theo dõi.** Lệch là khoảng cách từ chỗ máy báo tới chỗ đứng thật, số giữa của từng vật:
-
-![Sáu khoảnh khắc trong các phim, kèm khung máy báo ra ở đúng khung đó](anh/theo_doi.jpg)
 
 | Phim | Nhanh nhất | Lệch lúc nằm yên | Lệch lúc đang chạy | Trễ, giữa (95%) |
 |---|---|---|---|---|

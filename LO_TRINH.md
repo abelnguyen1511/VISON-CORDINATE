@@ -3,11 +3,10 @@
 Đích: một AI điều khiển vật lý nhìn được tấm gỗ này như nhìn cảnh trong bộ mô phỏng nó đã học: có những vật nào, ở đâu, hình gì,
 đang chạy ra sao, đủ đúng và đủ nhanh để ra lệnh cho robot.
 
-Xem bằng hình: [bao_cao/bao_cao.html](bao_cao/bao_cao.html).
 
 | Cột mốc | Thẻ git | Làm được gì |
 |---|---|---|
-| [1. Toạ độ 2 chiều](docs/moc-1-toa-do-2d.md) | `moc-1-toa-do-2d` | Chỗ đứng X, Y của vật, 15 hình/giây. Vật cao thì Y lệch tới vài ô |
+| 1. Toạ độ 2 chiều | `moc-1-toa-do-2d` | Chỗ đứng X, Y của vật, 15 hình/giây. Vật cao thì Y lệch tới vài ô |
 | [2. Mặt nạ 3D](docs/moc-2-mat-na-3d.md) | `moc-2-mat-na-3d` | Khối đặc của từng vật từ một camera: trùng khối thật 92%, lệch tâm 0,6 mm |
 | [3. Input chuẩn cho AI](docs/moc-3-input-cho-ai.md) | `moc-3-input-cho-ai` | Theo vật ở 30 hình/giây, đưa cho AI theo hồ sơ. Vòng kín với bộ điều khiển viết tay: 98/100 đích. **Chưa thử với AI thật** |
 | [4. Nhanh và nhẹ](docs/moc-4-toc-do.md) | `moc-4-toc-do` | Phần CPU mỗi khung giảm từ 24,6 xuống 8,9 ms; trễ giữa 2 tới 23 ms |

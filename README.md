@@ -5,7 +5,6 @@ cho AI điều khiển dưới dạng input đã chuẩn hoá. Chạy trọn tr�
 
 | Muốn | Xem |
 |---|---|
-| Xem nhanh bằng hình: các bản tốt nhất, kết quả, chỗ còn yếu | [bao_cao/bao_cao.html](bao_cao/bao_cao.html), mở bằng trình duyệt |
 | Biết đã làm tới đâu, chọn cách nào, vì sao | [LO_TRINH.md](LO_TRINH.md) |
 | Nối AI của mình vào | [docs/moc-3-input-cho-ai.md](docs/moc-3-input-cho-ai.md) |
 
@@ -91,11 +90,15 @@ cd ~/PROJECT/aiv2 && python3 -m da2.trt_build --width 518 --height 392 --out ~/P
 | `quan_sat.py`, `ho_so/` | thư viện đọc input, các hồ sơ chuẩn hoá |
 | `thu_nghiem/` | bộ mô phỏng, các bài chấm, các cách đã thử |
 | `docs/` | kết quả từng cột mốc |
-| `bao_cao/` | báo cáo có hình; sửa `nguon.html` rồi chạy `python3 bao_cao/dong_goi.py` để ghép lại |
-| `toa_do.py`, `luoi.py`, `vat.py`, `cam.py` | chương trình 2D ban đầu ([cột mốc 1](docs/moc-1-toa-do-2d.md)), vẫn chạy được: `python3 toa_do.py`, cổng 8092 |
+| `cam.py`, `luoi.py`, `vat.py` | phần Python mà các bài trong `thu_nghiem/` dùng lại |
 
 Kiểm tra sau khi sửa mã:
 
 ```bash
 cd rust && cargo test --release
 ```
+
+## Kho này không kèm ảnh
+
+Thiếu `du_lieu/go_trong.png` (ảnh mặt gỗ trống) thì `tam-go` không chạy. Chép tệp đó từ máy Jetson vào `du_lieu/`, đi cùng
+`du_lieu/go_trong.json`. Engine TensorRT của mạng đo độ sâu cũng phải dựng riêng trên từng máy.
