@@ -1,8 +1,8 @@
 //! Cảnh đang nhìn: lưới nằm đâu trên ảnh, ảnh mặt gỗ trống đưa về đúng góc nhìn này, và bộ lọc nhiễu theo thời gian.
-use crate::anh::to_da_giac;
+use crate::anh::{no, to_da_giac};
 use crate::hinh_hoc::{chieu, nghich_dao, nhan, TuThe, M3};
 use crate::luoi::{Luoi, Xam};
-use crate::tach::{AnhYuv, Chuan, Manh};
+use crate::tach::{AnhYuv, Chuan, Manh, MatNen};
 use rayon::prelude::*;
 use std::path::Path;
 
@@ -173,14 +173,33 @@ pub struct Canh {
     pub khung_sau: [f64; 4],
     /// Đổi toạ độ trên lưới này sang toạ độ gắn liền với tấm gỗ (theo ảnh gỗ trống)
     pub den_go: M3,
+    /// Pixel nào có hình thật (nửa độ phân giải): khử méo xong thì sát mép ảnh có chỗ trống
+    pub hop_le: Vec<u8>,
+    /// Sát chỗ hết hình (nửa độ phân giải): thứ gì chạm vào đó thì còn phần chưa thấy
+    pub bien: Vec<u8>,
     hi: M3,
 }
 
 impl Canh {
     /// luoi, k: của phần ảnh đã cắt `anh`.
     pub fn moi(luoi: Luoi, k: &M3, anh: &AnhYuv, go: &GoTrong) -> Canh {
-        let (w, h) = (anh.w, anh.h);
         let (den_go, nen) = go.huong(&luoi, anh);
+        Canh::tu_nen(luoi, k, den_go, nen, MatNen::GO, vec![1; anh.w / 2 * (anh.h / 2)])
+    }
+
+    /// Cảnh của camera gắn cố định nhìn tờ giấy: toạ độ đã biết sẵn nên không phải đoán mặt nền xoay hướng nào. co_hinh(u, v): pixel của ảnh này, và chỗ ứng
+    /// với nó trên ảnh giấy trống (truyền vào ma trận đổi), có hình thật không.
+    pub fn co_dinh(luoi: Luoi, k: &M3, (w, h): (usize, usize), go: &GoTrong, co_hinh: impl Fn(&M3, f64, f64) -> bool + Sync) -> Canh {
+        let doi = nhan(&go.luoi.h, &nghich_dao(&luoi.h));
+        let hw = w / 2;
+        let mut hop_le = vec![0u8; hw * (h / 2)];
+        hop_le.par_chunks_mut(hw).enumerate().for_each(|(j, o)| o.iter_mut().enumerate().for_each(|(i, o)| *o = co_hinh(&doi, 2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5) as u8));
+        let mot = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+        Canh::tu_nen(luoi, k, mot, go.nhin(&luoi.h, w, h), MatNen::GIAY, hop_le)
+    }
+
+    fn tu_nen(luoi: Luoi, k: &M3, den_go: M3, nen: AnhYuv, loai: MatNen, hop_le: Vec<u8>) -> Canh {
+        let (w, h) = (nen.w, nen.h);
         let (c, r) = (luoi.cot as f64, luoi.hang as f64);
         let goc: Vec<(f64, f64)> = [(-LE, -LE), (c + LE, -LE), (c + LE, r + LE), (-LE, r + LE)].iter().map(|&(x, y)| {
             let (u, v) = chieu(&luoi.h, x, y);
@@ -189,15 +208,18 @@ impl Canh {
         let (hw, hh) = (w / 2, h / 2);
         let mut vung = vec![0u8; hw * hh];
         to_da_giac(&[goc], hw, hh, 0, 0, |j, a, b| vung[j * hw + a..j * hw + b].fill(1));
+        vung.iter_mut().zip(&hop_le).for_each(|(v, t)| *v &= t);
+        let bien: Vec<u8> = (0..hw * hh).map(|k| (hop_le[k] == 0 || k % hw == 0 || k % hw == hw - 1 || k / hw == 0 || k / hw == hh - 1) as u8).collect();
         // mạng chạy với khung 4:3 có trọn tấm gỗ và chỗ phía sau
         let kw = (h as f64 * 4.0 / 3.0).min(w as f64);
         let giua = 0.5 * (chieu(&luoi.h, 0.0, 0.0).0 + chieu(&luoi.h, c, 0.0).0);
         Canh {
             tt: TuThe::tu_h(&luoi.h, k),
-            chuan: Chuan::moi(nen, vung),
+            chuan: Chuan::moi_nen(nen, vung, loai),
             khung_sau: [(giua - 0.5 * kw).clamp(0.0, w as f64 - kw), 0.0, kw, h as f64],
             hi: nghich_dao(&luoi.h),
-            luoi, w, h, den_go,
+            bien: no(&bien, hw, hh, 3, 3),
+            luoi, w, h, den_go, hop_le,
         }
     }
 
@@ -277,6 +299,27 @@ pub struct Loc {
     pub yen: Vec<u16>,
     /// Nhiễu theo thời gian của trung bình một khối (độ lệch chuẩn, nấc sáng). Phòng càng tối càng lớn
     pub nhieu: f32,
+    /// Bao nhiêu khung từ lần đổi sáng gần nhất
+    gop: u16,
+}
+
+/// Camera tự chỉnh sáng, hay đèn chớp, thì cả khung hình sáng tối đi cùng một kiểu dù chẳng có gì động (đo trên phim: một khung vọt lên 4% rồi về mức mới).
+/// Mỗi mức sáng cũ (chia thành BAC bậc) giờ thành mức nào: số ở giữa của mọi khối thuộc bậc đó. Trả về hàm đổi mức cũ sang mức mới.
+const BAC: usize = 16;
+fn doi_sang(tb: &[f32], muc: &[f32]) -> impl Fn(f32) -> f32 {
+    let mut d: Vec<Vec<f32>> = vec![vec![]; BAC];
+    tb.iter().zip(muc).step_by(3).for_each(|(a, b)| d[(b.max(0.0) as usize / (256 / BAC)).min(BAC - 1)].push(a - b));
+    let giua: Vec<Option<f32>> = d.iter_mut().map(|v| {
+        let n = v.len() / 2;
+        (v.len() >= 24).then(|| *v.select_nth_unstable_by(n, f32::total_cmp).1)
+    }).collect();
+    // bậc ít khối quá thì theo bậc gần nhất
+    let lech: Vec<f32> = (0..BAC).map(|i| (0..BAC).filter_map(|j| giua[j].map(|v| (i.abs_diff(j), v))).min_by_key(|t| t.0).map_or(0.0, |t| t.1)).collect();
+    move |m: f32| {
+        let t = (m / (256 / BAC) as f32 - 0.5).clamp(0.0, (BAC - 1) as f32);
+        let i = (t as usize).min(BAC - 2);
+        m + lech[i] + (t - i as f32) * (lech[i + 1] - lech[i])
+    }
 }
 
 /// Khối đổi sáng quá chừng này nấc, và quá chừng này lần nhiễu, mới có thể là chuyển động.
@@ -308,7 +351,7 @@ impl Loc {
         let dau = (self.w, self.h) != (a.w, a.h);
         if dau {
             let (bw, bh) = (a.w.div_ceil(O), a.h.div_ceil(O));
-            *self = Loc { w: a.w, h: a.h, bw, bh, y: vec![0; a.w * a.h], uv: vec![0; a.w * a.h / 2], muc: vec![-1e4; bw * bh], truoc: vec![], yen: vec![0; bw * bh], nhieu: 0.5 };
+            *self = Loc { w: a.w, h: a.h, bw, bh, y: vec![0; a.w * a.h], uv: vec![0; a.w * a.h / 2], muc: vec![-1e4; bw * bh], truoc: vec![], yen: vec![0; bw * bh], nhieu: 0.5, gop: 0 };
         }
         let tb = self.khoi(a);
         if !dau {
@@ -320,8 +363,19 @@ impl Loc {
         }
         let nguong = DONG_IT_NHAT.max(DONG_NHIEU * self.nhieu);
         // so với mức đã nhớ chứ không so khung liền trước: đổi từ từ vẫn nhận ra
-        let lech: Vec<f32> = tb.iter().zip(&self.muc).map(|(a, b)| (a - b).abs()).collect();
+        let mut lech: Vec<f32> = tb.iter().zip(&self.muc).map(|(a, b)| (a - b).abs()).collect();
         let (bw, bh) = (self.bw, self.bh);
+        // quá nhiều khối cùng đổi: đổi sáng cả khung, hay camera bị lay? Bù phần đổi sáng rồi xem lại, lay camera thì bù xong các mép vẫn lệch
+        let nhieu_dong = |l: &[f32]| l.iter().filter(|l| **l > nguong).count();
+        let mut doi_muc = false;
+        if !dau && nhieu_dong(&lech) > bw * bh / 4 {
+            let f = doi_sang(&tb, &self.muc);
+            let bu: Vec<f32> = self.muc.iter().map(|m| f(*m)).collect();
+            let moi: Vec<f32> = tb.iter().zip(&bu).map(|(a, b)| (a - b).abs()).collect();
+            if 4 * nhieu_dong(&moi) < nhieu_dong(&lech) {
+                (lech, self.muc, doi_muc) = (moi, bu, true);
+            }
+        }
         for k in 0..bw * bh {
             // nhiễu lẻ loi một khối thì bỏ qua; vật động thì ít nhất hai khối sát nhau cùng đổi
             let dong = lech[k] > nguong && (lech[k] > 1.8 * nguong || {
@@ -335,6 +389,9 @@ impl Loc {
                 self.muc[k] += (tb[k] - self.muc[k]) / (self.yen[k] + 1).min(16) as f32;
             }
         }
+        // sáng tối đã khác thì các khung cũ không trung bình chung với khung này được nữa
+        self.gop = if doi_muc { 0 } else { self.gop.saturating_add(1) };
+        let gop = self.gop;
         self.truoc = tb;
         (ra.w, ra.h) = (a.w, a.h);
         ra.y.resize(a.y.len(), 0);
@@ -346,7 +403,7 @@ impl Loc {
                 for (t, s, r) in [(ty, sy, ry), (tuv, suv, ruv)] {
                     for ((t, s), r) in t.chunks_exact_mut(w).zip(s.chunks_exact(w)).zip(r.chunks_exact_mut(w)) {
                         for (((t, s), r), yen) in t.chunks_mut(O).zip(s.chunks(O)).zip(r.chunks_mut(O)).zip(yen) {
-                            tron(t, s, r, (yen + 1).min(DON));
+                            tron(t, s, r, (yen + 1).min(gop + 1).min(DON));
                         }
                     }
                 }
@@ -427,6 +484,32 @@ mod thu {
         }
         assert!((0.6..1.6).contains(&l.nhieu), "{}", l.nhieu);
         assert!(dong <= 4, "{dong} khối bị tưởng nhầm là động trong 180 khung");
+    }
+
+    #[test]
+    fn camera_tu_chinh_sang_khong_phai_la_dong() {
+        // nền có đủ chỗ sáng tối và nhiều mép; một khung vọt sáng 4% rồi về mức mới, như phim thật
+        let (w, h) = (640, 480);
+        let nen = |x: usize, y: usize| 60.0 + 110.0 * (((x / 40 + y / 40) % 2) as f64) + 25.0 * ((x as f64) * 0.02).sin();
+        let ve = |g: f64, dx: usize, vat: bool| AnhYuv { w, h, y: (0..w * h).map(|k| {
+            let (x, y) = (k % w, k / w);
+            if vat && (300..340).contains(&x) && (200..240).contains(&y) { 230 } else { (16.0 + (nen(x + dx, y) - 16.0) * g).round() as u8 }
+        }).collect(), uv: vec![128; w * h / 2] };
+        let (mut l, mut ra) = (Loc::default(), AnhYuv::default());
+        (0..20).for_each(|_| l.them(&ve(1.0, 0, false), &mut ra));
+        l.them(&ve(1.045, 0, false), &mut ra);
+        assert!(l.yen_trong(0, 0, w, h) >= 20, "vọt sáng mà tưởng là động");
+        // ảnh lọc theo ngay mức sáng mới, không pha với các khung cũ
+        assert!(ra.y.iter().zip(&ve(1.045, 0, false).y).all(|(a, b)| a.abs_diff(*b) <= 1));
+        l.them(&ve(0.99, 0, false), &mut ra);
+        assert!(l.yen_trong(0, 0, w, h) >= 21);
+        // vừa đổi sáng vừa có vật đặt vào: chỉ chỗ vật là động
+        l.them(&ve(1.045, 0, true), &mut ra);
+        assert_eq!(l.yen_trong(304, 208, 336, 232), 0);
+        assert!(l.yen_trong(0, 0, 280, h) >= 22);
+        // camera bị lay thì các mép lệch hết: vẫn là động
+        l.them(&ve(1.045, 14, true), &mut ra);
+        assert!(l.yen.iter().filter(|y| **y == 0).count() > l.yen.len() / 4);
     }
 
     #[test]

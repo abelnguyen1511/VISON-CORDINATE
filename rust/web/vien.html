@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Viền vật</title><style>
+body{margin:0;background:#111;color:#eee;font:15px/1.5 system-ui,sans-serif}main{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:10px}@media(max-width:800px){main{grid-template-columns:1fr}}
+.o{position:relative;aspect-ratio:1640/1232;background:#222;border-radius:8px;overflow:hidden}.o img,.o svg{position:absolute;inset:0;width:100%;height:100%}.o p{position:absolute;left:10px;top:8px;margin:0;background:#000a;padding:2px 9px;border-radius:6px;font-size:13px}
+polygon{fill-opacity:.16;stroke-width:5;stroke-linejoin:round}text{font:700 40px system-ui;fill:#fff;stroke:#000;stroke-width:7;paint-order:stroke;text-anchor:middle}
+table{border-collapse:collapse;margin:4px 10px 20px}td,th{padding:5px 16px;text-align:right;border-bottom:1px solid #333;font-variant-numeric:tabular-nums}th{color:#aaa;font-weight:500}i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:8px}</style>
+<main><div class="o"><img src="/luong0" alt="Camera trái"><svg viewBox="0 0 1640 1232"></svg><p></p></div><div class="o"><img src="/luong1" alt="Camera phải"><svg viewBox="0 0 1640 1232"></svg><p></p></div></main>
+<table><thead><tr><th>Vật<th>X (ô)<th>Y (ô)<th>Dài (ô)<th>Rộng (ô)<th>Góc<th>Số camera thấy</thead><tbody></tbody></table>
+<script>
+const M=["#ff4fd8","#3d9bff","#3ddc5a","#ffc400","#ff7a2f","#9a7bff","#00d6c0","#ff5a5a"],mau=s=>M[(s+7)%8],O=[...document.querySelectorAll(".o")];
+async function lam(){try{const t=await(await fetch("/vien.json")).json();
+t.cam.forEach((c,i)=>{O[i].querySelector("svg").innerHTML=c.vat.map(v=>{const x=v.v.reduce((s,p)=>s+p[0],0)/v.v.length,y=v.v.reduce((s,p)=>s+p[1],0)/v.v.length;return `<polygon points="${v.v.join(" ")}" stroke="${mau(v.so)}" fill="${mau(v.so)}"/><text x="${x}" y="${y+14}">${v.so}</text>`}).join("");
+O[i].querySelector("p").textContent=(i?"Camera phải":"Camera trái")+" · "+(c.loi||(c.lan==0?"đang mở":c.vat.length+" viền, "+(c.dong?"đang theo":"đã khoá")+", bám trễ "+c.bam+" ms, AI "+c.tre+" ms"))+" · "+c.fps+" hình/giây"});
+document.querySelector("tbody").innerHTML=t.vat.sort((a,b)=>b.tren_giay-a.tren_giay||a.so-b.so).map(v=>!v.tren_giay?`<tr><td><i style="background:${mau(v.so)}"></i>${v.so}<td colspan="5" style="text-align:left;color:#999">ngoài giấy, không có toạ độ tin được<td>${v.cam}`:`<tr><td><i style="background:${mau(v.so)}"></i>${v.so}<td>${v.x}<td>${v.y}<td>${v.dai}<td>${v.rong}<td>${v.goc}°<td>${v.cam}`).join("")}catch(e){}setTimeout(lam,30)}lam()
+</script></html>

@@ -4,7 +4,7 @@ fn main() {
     #[cfg(feature = "may")]
     {
         let cuda = std::env::var("CUDA_HOME").unwrap_or("/usr/local/cuda".into());
-        cc::Build::new().cpp(true).std("c++17").file("cpp/mang.cpp").include(format!("{cuda}/include")).flag_if_supported("-Wno-deprecated-declarations").compile("mang");
+        cc::Build::new().cpp(true).std("c++17").file("cpp/mang.cpp").file("cpp/khoanh.cpp").include(format!("{cuda}/include")).flag_if_supported("-Wno-deprecated-declarations").compile("mang");
         cc::Build::new().file("cpp/nen.c").opt_level(3).compile("nen");
         println!("cargo:rustc-link-search=native={cuda}/lib64");
         println!("cargo:rustc-link-arg-bins=-Wl,-rpath,{cuda}/lib64");

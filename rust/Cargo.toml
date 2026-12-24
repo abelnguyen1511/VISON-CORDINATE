@@ -14,6 +14,12 @@ name = "tam-go"
 path = "src/main.rs"
 required-features = ["may"]
 
+# Bản chỉ có viền, không dựng khối
+[[bin]]
+name = "vien"
+path = "src/vien.rs"
+required-features = ["may"]
+
 [features]
 default = ["may"]
 # Chương trình chính: cần GStreamer, CUDA, TensorRT. Tắt đi (--no-default-features) thì chỉ dựng phần lõi.

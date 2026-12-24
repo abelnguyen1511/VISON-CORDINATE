@@ -266,7 +266,8 @@ impl Nguon for TuOng {
     fn dong(&mut self) {}
 }
 
-/// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo.
+/// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo. Có "lich" (danh
+/// sách số thứ tự khung) thì lần lượt phát những khung đó: cảnh đứng yên lâu chỉ cần ghi vài khung.
 /// Như camera thật: máy xử lý không kịp thì những khung đã trôi qua bị bỏ.
 pub struct Tep {
     thu_muc: std::path::PathBuf,
@@ -278,18 +279,31 @@ pub struct Tep {
     fps: f64,
     stt: u64,
     dem: Vec<u8>,
+    lich: Vec<u64>,
 }
 
 impl Tep {
     pub fn moi(thu_muc: &Path, lap: bool) -> Tep {
-        Tep { thu_muc: thu_muc.into(), goc: Arc::default(), lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, dem: vec![] }
+        Tep { thu_muc: thu_muc.into(), goc: Arc::default(), lap, tep: None, co: (0, 0), fps: 30.0, stt: 0, dem: vec![], lich: vec![] }
+    }
+
+    /// Phát theo đồng hồ của đoạn phim kia: hai camera ghi cùng lúc.
+    pub fn cung_gio(self, kia: &Tep) -> Tep {
+        Tep { goc: kia.goc.clone(), ..self }
+    }
+
+    pub fn co_phim(&self) -> bool {
+        self.thu_muc.join("mo_ta.json").exists()
     }
 }
 
 impl Nguon for Tep {
     fn mo(&mut self) -> Result<Option<DaThang>, String> {
-        let (co, fps, thang) = doc_mo_ta(&self.thu_muc.join("mo_ta.json"))?;
+        let mt = self.thu_muc.join("mo_ta.json");
+        let (co, fps, thang) = doc_mo_ta(&mt)?;
         (self.co, self.fps) = (co, fps);
+        let j: serde_json::Value = std::fs::read(&mt).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        self.lich = j["lich"].as_array().map(|a| a.iter().filter_map(|v| v.as_u64()).collect()).unwrap_or_default();
         let t = self.thu_muc.join("hinh.nv12");
         self.tep = Some(std::fs::File::open(&t).map_err(|e| format!("{}: {e}", t.display()))?);
         self.dem = vec![0; self.co.0 * self.co.1 * 3 / 2];
@@ -305,13 +319,15 @@ impl Nguon for Tep {
         let goc = *self.goc.lock().unwrap();
         let t = self.tep.as_ref().ok_or("chưa mở")?;
         let co = self.dem.len().max(1) as u64;
-        let n = t.metadata().map_err(|e| e.to_string())?.len() / co;
+        let so_khung = t.metadata().map_err(|e| e.to_string())?.len() / co;
+        let n = if self.lich.is_empty() { so_khung } else { self.lich.len() as u64 };
         // khung mới nhất camera đã chụp xong, tính tới lúc này
         self.stt = self.stt.max(((bay_gio() - goc) * self.fps).max(0.0) as u64);
         if n == 0 || (!self.lap && self.stt >= n) {
             return Ok(false);
         }
-        t.read_exact_at(&mut self.dem, self.stt % n * co).map_err(|e| e.to_string())?;
+        let k = self.lich.get((self.stt % n) as usize).copied().unwrap_or(self.stt % n);
+        t.read_exact_at(&mut self.dem, k * co).map_err(|e| format!("khung {k} của {}: {e}", self.thu_muc.display()))?;
         let luc = goc + self.stt as f64 / self.fps;
         self.stt += 1;
         std::thread::sleep(std::time::Duration::from_secs_f64((luc - bay_gio()).max(0.0)));

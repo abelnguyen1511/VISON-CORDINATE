@@ -16,6 +16,8 @@ pub struct MatNa {
     pub dien_tich: f64,
     /// Số pixel nằm trên đường viền
     pub chu_vi: f64,
+    /// Bên kia cạnh trái, trên, phải, dưới của khung đã là ngoài hình: chưa rõ có gì. Không thì chỗ ngoài khung chắc chắn không phải vật này
+    pub het: [bool; 4],
 }
 
 impl MatNa {
@@ -39,7 +41,12 @@ impl MatNa {
             let (i, j) = ((k % w) as isize, (k / w) as isize);
             !(co(i - 1, j) && co(i + 1, j) && co(i, j - 1) && co(i, j + 1))
         }).count() as f64;
-        MatNa { x0, y0, w, h, m, ro, don, dien_tich, chu_vi }
+        MatNa { x0, y0, w, h, m, ro, don, dien_tich, chu_vi, het: [false; 4] }
+    }
+
+    /// Cùng khung, mặt nạ khác.
+    pub fn thay(&self, m: Vec<u8>, ro: Vec<u8>) -> MatNa {
+        MatNa { het: self.het, ..MatNa::moi(self.x0, self.y0, self.w, self.h, m, ro) }
     }
 
     /// Cắt từ ảnh nhãn: vật số `so`, chừa `le` pixel xung quanh. Pixel của vật khác tính là chưa rõ.
@@ -58,8 +65,12 @@ impl MatNa {
         if a > c {
             return None;
         }
-        let (x0, y0) = (a - le, b - le);
-        let (ww, hh) = ((c - a + 1 + 2 * le) as usize, (d - b + 1 + 2 * le) as usize);
+        Some(MatNa::cat(nhan, w, h, so, [a - le, b - le, c + 1 + le, d + 1 + le]))
+    }
+
+    /// Cắt từ ảnh nhãn đúng khung x0, y0, x1, y1.
+    fn cat(nhan: &[u8], w: usize, h: usize, so: u8, [x0, y0, x1, y1]: [i32; 4]) -> MatNa {
+        let (ww, hh) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let (mut m, mut ro) = (vec![0u8; ww * hh], vec![0u8; ww * hh]);
         for j in 0..hh as i32 {
             let y = y0 + j;
@@ -77,7 +88,25 @@ impl MatNa {
                 ro[k] = (v == so || v == 0) as u8;
             }
         }
-        Some(MatNa::moi(x0, y0, ww, hh, m, ro))
+        MatNa::moi(x0, y0, ww, hh, m, ro)
+    }
+
+    /// Như `tu_nhan`, cho vật có thể bị che hay bị mép hình cắt. Cạnh vật có chỗ chưa rõ thì phần khuất của nó kéo dài vào đó bao xa cũng được: nới khung ra để
+    /// chỗ ấy tính là chưa rõ, chứ để khung vừa khít thì hình dựng bị ép cho ngắn lại.
+    pub fn tu_nhan_khuat(nhan: &[u8], w: usize, h: usize, so: u8, le: i32) -> Option<MatNa> {
+        let m = MatNa::tu_nhan(nhan, w, h, so, le)?;
+        // có chỗ chưa rõ nào cách vật không quá 2 pixel không
+        let mo = |i: usize, j: usize| m.ro[j * m.w + i] == 0;
+        let khuat = (0..m.w * m.h).filter(|&k| m.m[k] > 0).any(|k| {
+            let (i, j) = (k % m.w, k / m.w);
+            mo(i.saturating_sub(2), j) || mo((i + 2).min(m.w - 1), j) || mo(i, j.saturating_sub(2)) || mo(i, (j + 2).min(m.h - 1))
+        });
+        if !khuat {
+            return Some(m);
+        }
+        let them = (m.w.max(m.h) as i32).max(60);
+        let k = [(m.x0 - them).max(-le), (m.y0 - them).max(-le), (m.x0 + m.w as i32 + them).min(w as i32 + le), (m.y0 + m.h as i32 + them).min(h as i32 + le)];
+        Some(MatNa { het: [k[0] <= 0, k[1] <= 0, k[2] >= w as i32, k[3] >= h as i32], ..MatNa::cat(nhan, w, h, so, k) })
     }
 
     /// Lỗ thủng lớn nhất mà qua đó nhìn thấy mặt gỗ (ít nhất 1,5% diện tích): bề ngang của nó, theo pixel.
@@ -94,6 +123,17 @@ impl MatNa {
         i >= 0 && j >= 0 && (i as usize) < self.w && (j as usize) < self.h && self.m[j as usize * self.w + i as usize] > 0
     }
 
+    /// Tại điểm này chưa rõ có gì: bị che, hay ngoài hình.
+    #[inline]
+    pub fn chua_ro(&self, u: f64, v: f64) -> bool {
+        let (i, j) = ((u + 0.5).floor() as i32 - self.x0, (v + 0.5).floor() as i32 - self.y0);
+        let (w, h) = (self.w as i32, self.h as i32);
+        if i < 0 || j < 0 || i >= w || j >= h {
+            return i < 0 && self.het[0] || j < 0 && self.het[1] || i >= w && self.het[2] || j >= h && self.het[3];
+        }
+        self.ro[(j * w + i) as usize] == 0
+    }
+
     /// Trên hàng j, từ a tới b (tính từ mép trái khung): (số pixel thuộc vật, số pixel biết rõ).
     #[inline]
     fn tich(&self, j: usize, a: f64, b: f64) -> (f64, f64) {
@@ -107,6 +147,16 @@ impl MatNa {
         };
         let (p, q) = (f(a), f(b));
         ((q[0] - p[0]) as f64, (q[1] - p[1]) as f64)
+    }
+
+    /// Trên hàng j (có thể ngoài khung), đoạn từ a tới b: phần nằm ngoài khung mà chắc chắn là chỗ trống.
+    #[inline]
+    fn ngoai(&self, j: i64, a: f64, b: f64) -> f64 {
+        let w = self.w as f64;
+        let trai = if self.het[0] { 0.0 } else { (b.min(0.0) - a).max(0.0) };
+        let phai = if self.het[2] { 0.0 } else { (b - a.max(w)).max(0.0) };
+        let giua = if j < 0 && !self.het[1] || j >= self.h as i64 && !self.het[3] { (b.min(w) - a.max(0.0)).max(0.0) } else { 0.0 };
+        trai + giua + phai
     }
 
     /// (phần đa giác lồi nằm trong vật, phần đa giác nằm ở chỗ biết rõ). Phần đa giác thò ra ngoài khung cũng tính là biết rõ.
@@ -136,7 +186,7 @@ impl MatNa {
         let (mut i, mut j) = ((dinh + 1) % n, (dinh + n - 1) % n);
         let (mut ci, mut cj) = (canh(dinh, i), canh(dinh, j));
         let (mut chung, mut ro) = (0.0, 0.0);
-        let (le, rong) = (0.5 - self.x0 as f64, self.w as f64);
+        let le = 0.5 - self.x0 as f64;
         let mut y0 = tren;
         // lát xếp thẳng hàng với hàng pixel (hàng r phủ từ r - 0,5 tới r + 0,5)
         let mut k = ((tren + 0.5) / b).floor() + 1.0;
@@ -162,12 +212,11 @@ impl MatNa {
             let (a, c) = (ci.0 + ci.1 * y + le, cj.0 + cj.1 * y + le);
             let (a, c) = (a.min(c), a.max(c));
             let dong = (y + 0.5).floor() as i64 - self.y0 as i64;
-            if dong < 0 || dong >= self.h as i64 {
-                ro += (c - a) * day;
-            } else {
+            ro += self.ngoai(dong, a, c) * day;
+            if dong >= 0 && dong < self.h as i64 {
                 let (m, r) = self.tich(dong as usize, a, c);
                 chung += m * day;
-                ro += (r + (0f64.min(c) - a).max(0.0) + (c - rong.max(a)).max(0.0)) * day;
+                ro += r * day;
             }
             if y1 >= duoi {
                 break;
@@ -230,13 +279,13 @@ impl MatNa {
                 }
                 het = c;
                 let (a, c) = (a - self.x0 as f64 + 0.5, c - self.x0 as f64 + 0.5);
+                ro += self.ngoai(dong, a, c) * b;
                 if dong < 0 || dong >= self.h as i64 {
-                    ro += (c - a) * b;
                     continue;
                 }
                 let (m, r) = self.tich(dong as usize, a, c);
                 chung += m * b;
-                ro += (r + (0f64.min(c) - a).max(0.0) + (c - (self.w as f64).max(a)).max(0.0)) * b;
+                ro += r * b;
             }
         }
         (chung, ro)
@@ -256,10 +305,16 @@ impl MatNa {
         // phần thò ra ngoài khung
         let (x0, y0) = (self.x0 as f64 - 0.5, self.y0 as f64 - 0.5);
         let (x1, y1) = (x0 + self.w as f64, y0 + self.h as f64);
+        // bên nào đã hết hình thì phần ở bên đó không tính
+        const XA: f64 = 1e5;
+        let f = |het: bool, v: f64, xa: f64| if het { v } else { xa };
+        let (a0, b0, a1, b1) = (f(self.het[0], x0, -XA), f(self.het[1], y0, -XA), f(self.het[2], x1, XA), f(self.het[3], y1, XA));
         for d in dg {
-            r += (dien_tich(d) - dien_tich(&giao_loi(d, &[(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))).max(0.0);
+            let trong = |p: [(f64, f64); 4]| dien_tich(&giao_loi(d, &p));
+            let ca = if self.het == [false; 4] { dien_tich(d) } else { trong([(a0, b0), (a1, b0), (a1, b1), (a0, b1)]) };
+            r += (ca - trong([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])).max(0.0);
         }
-        (MatNa::moi(self.x0, self.y0, self.w, self.h, m, ro), c, r)
+        (self.thay(m, ro), c, r)
     }
 
     /// Mức không khớp giữa đa giác lồi và mặt nạ: 1 - IoU, chỉ tính chỗ biết rõ.
@@ -267,6 +322,18 @@ impl MatNa {
         let (chung, ro) = self.trung(dg);
         1.0 - chung / (ro + self.dien_tich - chung).max(1e-9)
     }
+}
+
+/// Điểm (x, y) có nằm trong đa giác lồi không (kể cả trên cạnh).
+pub fn trong_loi(p: &[(f64, f64)], x: f64, y: f64) -> bool {
+    let (mut duong, mut am) = (false, false);
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[(i + 1) % p.len()]);
+        let t = (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0);
+        duong |= t > 0.0;
+        am |= t < 0.0;
+    }
+    p.len() > 2 && !(duong && am)
 }
 
 /// Diện tích của một đa giác.
@@ -348,6 +415,37 @@ mod thu {
         assert!((c - 49.0).abs() < 0.3 && (r - 49.0).abs() < 0.3, "{c} {r}");
         let nguoc = [tg[2], tg[1], tg[0]];
         assert!((a.trung(&nguoc).0 - c).abs() < 1e-6);
+    }
+
+    #[test]
+    fn vat_bi_cat_hay_bi_che_thi_phan_khuat_khong_tinh() {
+        let (w, h) = (200, 150);
+        // vật 1 bị mép trên của hình cắt, và bị một chỗ chưa rõ (250) che mất nửa phải; vật 2 đứng riêng
+        let nhan: Vec<u8> = (0..w * h).map(|k| match (k % w, k / w) {
+            (60..=79, 0..=39) => 1,
+            (80..=99, 0..=39) => 250,
+            (20..=39, 100..=119) => 2,
+            _ => 0,
+        }).collect();
+        let hcn = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0 - 0.5, y0 - 0.5), (x1 - 0.5, y0 - 0.5), (x1 - 0.5, y1 - 0.5), (x0 - 0.5, y1 - 0.5)];
+        let dai = hcn(60.0, -90.0, 100.0, 40.0);
+        let cu = MatNa::tu_nhan(&nhan, w, h, 1, 4).unwrap();
+        assert!(cu.lech(&dai) > 0.4, "khung vừa khít thì hình đúng lại bị chê");
+        let m = MatNa::tu_nhan_khuat(&nhan, w, h, 1, 4).unwrap();
+        assert_eq!(m.het, [true, true, false, false]);
+        assert!(m.lech(&dai) < 1e-6, "{}", m.lech(&dai));
+        // thò xuống dưới, chỗ chắc chắn là trống, thì vẫn bị chê
+        let lo = m.lech(&hcn(60.0, -90.0, 100.0, 60.0));
+        assert!((lo - 0.5).abs() < 0.02, "{lo}");
+        // các cách tính khác phải ra cùng một số
+        let (c, r) = m.trung(&dai);
+        let (c2, r2) = m.trung_hop(&dai, &[]);
+        assert!((c - c2).abs() < 1.0 && (r - r2).abs() < 1.0, "{c} {r} | {c2} {r2}");
+        let (con, c3, r3) = m.tru(std::slice::from_ref(&dai));
+        assert!((c - c3).abs() < 1.0 && (r - r3).abs() < 1.0 && con.het == m.het, "{c} {r} | {c3} {r3}");
+        // vật không khuất thì y như cũ
+        let (a, b) = (MatNa::tu_nhan(&nhan, w, h, 2, 4).unwrap(), MatNa::tu_nhan_khuat(&nhan, w, h, 2, 4).unwrap());
+        assert_eq!((a.x0, a.y0, a.w, a.h, a.het), (b.x0, b.y0, b.w, b.h, b.het));
     }
 
     #[test]

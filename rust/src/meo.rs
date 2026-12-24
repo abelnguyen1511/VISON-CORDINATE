@@ -106,8 +106,8 @@ impl Bang {
         Bang { w, h, nx, nut }
     }
 
-    /// Lấy mẫu nội suy. C: số lớp màu xen kẽ của nguồn (1: Y; 2: UV).
-    fn lay<const C: usize>(&self, a: Lop, ra: &mut [u8], nen: u8) {
+    /// Lấy mẫu nội suy. C: số lớp màu xen kẽ của nguồn (1: Y; 2: UV). nen: số điền vào chỗ ngoài ảnh gốc, None là lặp lại pixel sát mép.
+    fn lay<const C: usize>(&self, a: Lop, ra: &mut [u8], nen: Option<u8>) {
         ra.par_chunks_mut(self.w * C * 32).enumerate().for_each(|(k, ra)| {
             for (j, o) in ra.chunks_mut(self.w * C).enumerate() {
                 self.hang::<C>(a, k * 32 + j, o, nen);
@@ -117,7 +117,7 @@ impl Bang {
     }
 
     #[inline]
-    fn hang<const C: usize>(&self, a: Lop, y: usize, o: &mut [u8], nen: u8) {
+    fn hang<const C: usize>(&self, a: Lop, y: usize, o: &mut [u8], nen: Option<u8>) {
         let (jy, ty) = (y / O, (y % O) as i32);
         let (t, d) = (&self.nut[jy * self.nx..], &self.nut[(jy + 1) * self.nx..]);
         let giua = |i: usize| (t[i].0 + (d[i].0 - t[i].0) / O as i32 * ty, t[i].1 + (d[i].1 - t[i].1) / O as i32 * ty);
@@ -145,8 +145,11 @@ impl Bang {
                         let v = h[c] as u32 * (128 - fx) + h[c + C] as u32 * fx;
                         o[c] = ((u * (128 - fy) + v * fy + 8192) >> 14) as u8;
                     }
+                } else if let Some(n) = nen {
+                    o.fill(n);
                 } else {
-                    o.fill(nen);
+                    let (i, j) = ((x.saturating_add(32768) >> 16).clamp(0, a.w as i32 - 1) as usize, (y.saturating_add(32768) >> 16).clamp(0, a.h as i32 - 1) as usize);
+                    o.copy_from_slice(&a.d[j * a.buoc + i * C..][..C]);
                 }
                 x += dx;
                 y += dy;
@@ -164,6 +167,7 @@ pub struct KhuMeo {
     pub h: usize,
     y: Bang,
     uv: Bang,
+    lap: bool,
 }
 
 impl KhuMeo {
@@ -172,7 +176,7 @@ impl KhuMeo {
         assert!(x0 % 2 == 0 && y0 % 2 == 0 && w % 2 == 0 && h % 2 == 0, "khung phải chẵn");
         let (a, b) = (x0 as f64, y0 as f64);
         KhuMeo {
-            x0, y0, w, h,
+            x0, y0, w, h, lap: false,
             y: Bang::moi(w, h, |u, v| lam_meo(k, d, u + a, v + b)),
             // pixel màu (i, j) nằm giữa bốn pixel sáng, ở (2i + 0,5; 2j + 0,5)
             uv: Bang::moi(w / 2, h / 2, |u, v| {
@@ -182,16 +186,21 @@ impl KhuMeo {
         }
     }
 
+    /// Chỗ ngoài ảnh gốc thì lặp lại pixel sát mép thay vì để đen: so với ảnh nền khỏi thấy một vệt tối giả.
+    pub fn lap_mep(self) -> KhuMeo {
+        KhuMeo { lap: true, ..self }
+    }
+
     pub fn y(&self, y: Lop, ra: &mut Vec<u8>) {
         ra.resize(self.w * self.h, 0);
-        self.y.lay::<1>(y, ra, 16);
+        self.y.lay::<1>(y, ra, (!self.lap).then_some(16));
     }
 
     pub fn ca(&self, y: Lop, uv: Lop, ra: &mut AnhYuv) {
         (ra.w, ra.h) = (self.w, self.h);
         self.y(y, &mut ra.y);
         ra.uv.resize(self.w * self.h / 2, 0);
-        self.uv.lay::<2>(uv, &mut ra.uv, 128);
+        self.uv.lay::<2>(uv, &mut ra.uv, (!self.lap).then_some(128));
     }
 }
 
@@ -225,6 +234,10 @@ mod thu {
         let mut a = AnhYuv::default();
         m.ca(Lop { d: &ax, w, h, buoc: w }, Lop { d: &uv, w: w / 2, h: h / 2, buoc: w }, &mut a);
         assert!(a.uv[300 * w + 800] == 90 && a.y.len() == w * h);
+        // ảnh nguồn không chỗ nào dưới 20: thấy 16 tức là chỗ tô nền
+        assert!(a.y.contains(&16));
+        KhuMeo::moi(&k, &d, 0, 0, 1640, 1232).lap_mep().ca(Lop { d: &ax, w, h, buoc: w }, Lop { d: &uv, w: w / 2, h: h / 2, buoc: w }, &mut a);
+        assert!(a.y.iter().all(|v| *v >= 20) && a.uv.iter().all(|v| *v == 90));
     }
 
     /// Toạ độ nguồn đúng như thiết kế: tính ở mỗi nút 16 pixel, giữa các nút thì nội suy thẳng.
