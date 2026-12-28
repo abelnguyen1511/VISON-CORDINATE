@@ -52,6 +52,10 @@ const MAU_HO: f64 = 0.12;
 /// Trong viền còn thấy quá chừng này phần vạch kẻ thì đó là tờ giấy (đo trên ảnh thật: giấy 0,78, các vật dưới 0,15). Phải có đủ đoạn kẻ mới xét
 const CON_VACH: f64 = 0.35;
 const DU_VACH: usize = 12;
+/// Quanh một chỗ chừng này ô mà vạch kẻ còn thấy gần đủ thì chỗ đó là giấy trống
+const QUANH_VACH: f64 = 1.6;
+/// Khoanh có quá chừng này phần là ô giấy còn thấy rõ vạch kẻ thì AI đã gộp giấy vào vật: cắt phần giấy đi
+const XEN_GIAY: f64 = 0.08;
 /// Hai lần tìm vật mới cách nhau ít nhất chừng này giây khi còn có thứ đang động
 const NHIP_TIM: f64 = 0.6;
 /// Vật rời chỗ mà chưa thấy lại thì còn nhớ nó chừng này giây, để lúc hiện ra thì nhận đúng số
@@ -731,6 +735,8 @@ const BUOC: usize = 4;
 struct Khoanh1 {
     /// Chỉ khác giấy mờ mờ: vật trong suốt, hoặc chỉ là bóng
     mo: bool,
+    /// Vừa bị cắt bớt phần giấy: có khoanh khác gọn hơn thì lấy khoanh kia
+    xen: bool,
     b: Vec<bool>,
     n: usize,
     t: TraLoi,
@@ -812,6 +818,26 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
     let (lw, lh) = (a.w / BUOC, a.h / BUOC);
     let hi = nghich_dao(&c.luoi.h);
     let luoi = (c.luoi.cot as f64, c.luoi.hang as f64);
+    // chỗ chỉ hỏi cho khỏi sót, hay chỉ khác giấy mờ mờ, mà vạch kẻ quanh nó còn thấy gần đủ thì là giấy trống hay bóng đổ: khỏi hỏi
+    let vach_o: Vec<((f64, f64), bool)> = vach.iter().map(|v| (chieu(&hi, v.0, v.1), v.2)).collect();
+    // ô nào của tờ giấy còn thấy gần đủ vạch kẻ ở trong và sát quanh nó
+    let (cot_g, hang_g) = (c.luoi.cot as usize, c.luoi.hang as usize);
+    let o_giay: Vec<bool> = (0..cot_g * hang_g).map(|q| {
+        let g = ((q % cot_g) as f64 + 0.5, (q / cot_g) as f64 + 0.5);
+        let (thay, tong) = vach_o.iter().filter(|v| (v.0 .0 - g.0).hypot(v.0 .1 - g.1) < 1.2).fold((0, 0), |s, v| (s.0 + v.1 as usize, s.1 + 1));
+        tong >= 4 && thay * 10 >= tong * 8
+    }).collect();
+    let cho_giay = |x: f64, y: f64| {
+        let g = chieu(&hi, x, y);
+        g.0 >= 0.0 && g.1 >= 0.0 && (g.0 as usize) < cot_g && (g.1 as usize) < hang_g && o_giay[g.1 as usize * cot_g + g.0 as usize] && tai(x, y).is_some_and(|d| d <= 0.5)
+    };
+    let truoc = hoi.len();
+    hoi.retain(|p| p.0 > 0.5 || {
+        let g = chieu(&hi, p.1, p.2);
+        let (thay, tong) = vach_o.iter().filter(|v| (v.0 .0 - g.0).hypot(v.0 .1 - g.1) < QUANH_VACH).fold((0, 0), |s, v| (s.0 + v.1 as usize, s.1 + 1));
+        tong < DU_VACH || thay * 10 < tong * 9
+    });
+    let bot = truoc - hoi.len();
     let mut ds: Vec<Khoanh1> = vec![];
     let mut nen: Vec<Khoanh1> = vec![];
     let mut co_san = vec![false; lw * lh];
@@ -820,13 +846,13 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
         to_da_giac(&[v], lw, lh, 0, 0, |j, a, b| co_san[j * lw + a..j * lw + b].fill(true));
     }
     hoi.retain(|p| !co_san[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]);
-    let (mut t_hoi, mut t_xet, mut t_gan, mut so_luot) = (0.0, 0.0, 0.0, 0usize);
+    let (mut t_hoi, mut t_xet, mut t_gan, mut so_luot, mut so_xen) = (0.0, 0.0, 0.0, 0usize, 0usize);
     let t_so = cam::bay_gio();
     for (io, o) in o_nhin.iter().enumerate() {
         let trong_o = |p: &(f32, f64, f64)| p.1 >= o.x0 && p.1 < o.x0 + o.canh && p.2 >= o.y0 && p.2 < o.y0 + o.canh;
         let mut con: Vec<_> = hoi.iter().copied().filter(trong_o).collect();
         // chỗ đã nằm trong một khoanh chắc chắn thì khỏi hỏi nữa
-        let bo = |con: &mut Vec<(f32, f64, f64)>, ds: &[Khoanh1]| con.retain(|p| !ds.iter().any(|d| d.t.tin > 0.9 && d.b[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]));
+        let bo = |con: &mut Vec<(f32, f64, f64)>, ds: &[Khoanh1]| con.retain(|p| !ds.iter().any(|d| d.t.tin > 0.9 && !d.xen && d.b[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]));
         bo(&mut con, &ds);
         con.retain(|p| p.0 > -5.0 || !nen.iter().any(|d| d.b[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]));
         let mut dau = io > 0;
@@ -870,7 +896,8 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
             // làm ngay trên luồng này: chia ra thì phải chờ nhóm luồng chung đang bận bám 60 hình/giây, có lúc hơn 100 ms
             let moi: Vec<(bool, Khoanh1)> = r.into_iter().enumerate().filter(|t| t.1.tin > 0.7).filter_map(|(i, t)| {
                 let p = lay[i / 4];
-                let (m, _) = manh(&t, (p.1, p.2))?;
+                let mut t = t;
+                let (mut m, _) = manh(&t, (p.1, p.2))?;
                 // khoanh chắc thì nới hay siết ngưỡng cũng ra gần như vậy
                 let (chat, long) = t.m.iter().zip(&m).fold((0, 0), |s, (v, b)| (s.0 + (*b && *v > 1.0) as usize, s.1 + (*b || *v > -1.0 && *v <= 0.0) as usize));
                 let n = t.canh;
@@ -882,12 +909,26 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
                     return None;
                 }
                 // các điểm của lưới chung nằm trong khoanh, từ trên xuống, trái sang phải
-                let mut b = vec![false; lw * lh];
-                let mut trong: Vec<usize> = vec![];
-                for (y, j) in &hang_o {
-                    let d = &m[j * n..][..n];
-                    trong.extend(cot_o.iter().filter(|c| d[c.1]).map(|c| y * lw + c.0));
+                let cac_diem = |m: &[bool]| -> Vec<usize> {
+                    hang_o.iter().flat_map(|(y, j)| {
+                        let d = &m[j * n..][..n];
+                        cot_o.iter().filter(|c| d[c.1]).map(move |c| y * lw + c.0)
+                    }).collect()
+                };
+                let mut trong = cac_diem(&m);
+                let giay = trong.iter().filter(|q| cho_giay(((*q % lw) as f64 + 0.5) * BUOC as f64, ((*q / lw) as f64 + 0.5) * BUOC as f64)).count();
+                let xen = giay >= 20 && giay as f64 > XEN_GIAY * trong.len() as f64;
+                if xen && (giay as f64) < 0.8 * trong.len() as f64 {
+                    let buoc = o.canh / n as f64;
+                    for q in (0..n * n).filter(|q| m[*q]) {
+                        if cho_giay(o.x0 + ((q % n) as f64 + 0.5) * buoc, o.y0 + ((q / n) as f64 + 0.5) * buoc) {
+                            t.m[q] = -t.m[q].max(0.1);
+                        }
+                    }
+                    m = manh(&t, (p.1, p.2))?.0;
+                    trong = cac_diem(&m);
                 }
+                let mut b = vec![false; lw * lh];
                 trong.iter().for_each(|q| b[*q] = true);
                 let to = trong.len();
                 let (mut tren, mut khac, mut dam) = (0usize, 0usize, 0usize);
@@ -921,12 +962,13 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
                 if to < 20 || la_nen && (t.tin < 0.85 || to * 50 < lw * lh) || !la_nen && (!chan || (chat as f64) < 0.4 * long as f64) {
                     return None;
                 }
-                Some((la_nen, Khoanh1 { mo: dam * 10 < tren * 3, b, n: to, t: TraLoi { m: t.m.iter().zip(&m).map(|(v, b)| if *b { *v } else { -v.abs().max(0.1) }).collect(), ..t } }))
+                Some((la_nen, Khoanh1 { mo: dam * 10 < tren * 3, xen, b, n: to, t: TraLoi { m: t.m.iter().zip(&m).map(|(v, b)| if *b { *v } else { -v.abs().max(0.1) }).collect(), ..t } }))
             }).collect();
             t_xet += cam::bay_gio() - t1;
             // hỏi rồi thì ô nhìn sau khỏi hỏi lại, trừ khi vật bị cắt ở mép ô này
             hoi.retain(|p| !lay.iter().zip(&cut).any(|(l, c)| l == p && !*c));
             for (la_nen, k) in moi {
+                so_xen += (!la_nen && k.xen) as usize;
                 if la_nen { nen.push(k) } else { ds.push(k) }
             }
             bo(&mut con, &ds);
@@ -937,7 +979,7 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
     // chỗ rõ là có vật mà chưa kịp hỏi tới: để lượt sau
     let sot: Vec<(f64, f64)> = hoi.iter().filter(|p| p.0 > 0.5 && !ds.iter().any(|d| d.b[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)])).map(|p| (p.1, p.2)).collect();
     // khoanh trọn vật được ưu tiên hơn khoanh một phần; trùng nhau thì giữ một
-    ds.sort_by(|a, b| (b.n as f32 * b.t.tin.powi(4)).total_cmp(&(a.n as f32 * a.t.tin.powi(4))));
+    ds.sort_by(|a, b| a.xen.cmp(&b.xen).then((b.n as f32 * b.t.tin.powi(4)).total_cmp(&(a.n as f32 * a.t.tin.powi(4)))));
     let mut giu: Vec<Khoanh1> = vec![];
     for d in ds {
         if (trung(&co_san, &d.b) as f64) < 0.3 * d.n as f64 && giu.iter().all(|g| (trung(&g.b, &d.b) as f64) < 0.3 * d.n.min(g.n) as f64) {
@@ -979,7 +1021,7 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLu
         };
         ra.extend(lay_vien(&t, &og, a.w, a.h).map(|v| (v, tin, mo)));
     }
-    println!("  {}: so giấy {:.0} ms, {so_luot} lượt hỏi {:.0} ms, tất cả {:.0} ms, xét {:.0} ms, nhìn gần {:.0} ms", if nhanh { "nhanh" } else { "kỹ" }, (t_so - t_dau) * 1e3, t_hoi * 1e3, (cam::bay_gio() - t_dau) * 1e3, t_xet * 1e3, t_gan * 1e3);
+    println!("  {}: so giấy {:.0} ms, {so_luot} lượt hỏi {:.0} ms, tất cả {:.0} ms, xét {:.0} ms, nhìn gần {:.0} ms, bớt {bot} chỗ, cắt giấy {so_xen}", if nhanh { "nhanh" } else { "kỹ" }, (t_so - t_dau) * 1e3, t_hoi * 1e3, (cam::bay_gio() - t_dau) * 1e3, t_xet * 1e3, t_gan * 1e3);
     Ok(Some((ra, sot)))
 }
 
