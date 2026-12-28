@@ -40,7 +40,7 @@ pub struct Luoi {
 }
 
 /// Vùng ô [x0, x1] x [y0, y1].
-type VungO = [i32; 4];
+pub type VungO = [i32; 4];
 
 // ================================================================ TOÁN NHỎ
 fn dv(v: V3) -> V3 {
@@ -48,7 +48,7 @@ fn dv(v: V3) -> V3 {
     v.map(|x| x * l)
 }
 
-fn giua(v: &mut [f64]) -> f64 {
+pub(crate) fn giua(v: &mut [f64]) -> f64 {
     if v.is_empty() {
         return 0.0;
     }
@@ -62,7 +62,7 @@ fn giua(v: &mut [f64]) -> f64 {
 }
 
 /// Giải hệ N ẩn, khử Gauss có chọn trụ.
-fn giai<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
+pub(crate) fn giai<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N]> {
     for c in 0..N {
         let p = (c..N).max_by(|&i, &j| a[i][c].abs().total_cmp(&a[j][c].abs()))?;
         if a[p][c].abs() < 1e-14 {
@@ -86,7 +86,7 @@ fn giai<const N: usize>(mut a: [[f64; N]; N], mut b: [f64; N]) -> Option<[f64; N
 }
 
 /// Pixel và ma trận đạo hàm 2x2 (pixel theo ô) tại một điểm lưới: [dx/dx, dx/dy, dy/dx, dy/dy].
-fn dao_ham(h: &M3, x: f64, y: f64) -> ((f64, f64), [f64; 4]) {
+pub(crate) fn dao_ham(h: &M3, x: f64, y: f64) -> ((f64, f64), [f64; 4]) {
     let w = 1.0 / (h[6] * x + h[7] * y + h[8]);
     let p = ((h[0] * x + h[1] * y + h[2]) * w, (h[3] * x + h[4] * y + h[5]) * w);
     (p, [(h[0] - p.0 * h[6]) * w, (h[1] - p.0 * h[7]) * w, (h[3] - p.1 * h[6]) * w, (h[4] - p.1 * h[7]) * w])
@@ -215,6 +215,11 @@ struct Tia {
 /// Nhìn thẳng góc vào mặt phẳng có pháp tuyến n thì có bao nhiêu đoạn thẳng xếp thành 2 họ vuông góc? (điểm, góc của họ thứ nhất)
 /// Lấy họ yếu hơn làm điểm: nhìn quá xiên thì mọi đoạn dồn về một hướng.
 fn cham_huong(n: &V3, ds: &[&Tia], rong: i32) -> (f64, f64) {
+    diem_huong(n, ds, rong).iter().enumerate().map(|(k, d)| (*d, k as f64 + 0.5)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+}
+
+/// Điểm của từng góc xoay, từ 0 tới 89 độ.
+fn diem_huong(n: &V3, ds: &[&Tia], rong: i32) -> [f64; 90] {
     let (a, b) = co_so(n);
     let mut h = [0f64; 180];
     for t in ds {
@@ -224,7 +229,7 @@ fn cham_huong(n: &V3, ds: &[&Tia], rong: i32) -> (f64, f64) {
         }
     }
     let s: Vec<f64> = (0..180).map(|i| (-rong..=rong).map(|k| h[(i + k).rem_euclid(180) as usize]).sum()).collect();
-    (0..90).map(|k| (s[k].min(s[k + 90]), k as f64 + 0.5)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap()
+    std::array::from_fn(|k| s[k].min(s[k + 90]))
 }
 
 /// Các pháp tuyến cách đều nhau `buoc` độ quanh `tam`, trong `rong` độ.
@@ -260,57 +265,109 @@ fn pha(q: &[(f64, f64)], f: f64) -> f64 {
     b.atan2(a) / std::f64::consts::TAU
 }
 
+/// Các đoạn thẳng của một ảnh, để tìm lưới thô từ đó.
+pub struct TimTho {
+    ds: Vec<Tia>,
+    k: M3,
+}
+
 /// Tìm lưới từ đầu, không cần biết camera đặt ở đâu. Trả về (điểm, H, mảng lưới rõ nhất), tốt nhất trước. H ở bước này chưa biết ô nào là ô
 /// (0, 0): chỉ đúng tới một phép dời nguyên ô và xoay 90 độ.
 pub fn tim_tho(a: &Xam, k: &M3) -> Vec<(f64, M3, VungO)> {
-    let d = doan_thang(a, 8.0);
-    if d.len() < 60 {
-        return vec![];
-    }
-    let ki = nghich_dao(k);
-    let ds: Vec<Tia> = d.iter().map(|s| {
-        let (r1, r2) = (nhan_v(&ki, &[s[0], s[1], 1.0]), nhan_v(&ki, &[s[2], s[3], 1.0]));
-        // cạnh ô thường ngắn; đừng để vài đoạn dài của đồ vật khác lấn át
-        Tia { r1, r2, m: dv(tich_co_huong(&r1, &r2)), w: (s[2] - s[0]).hypot(s[3] - s[1]).min(30.0) }
-    }).collect();
-    // quét cả nửa cầu thì một phần các đoạn là đủ: lấy cách quãng, không theo thứ tự
-    let n = ds.len();
-    let chinh: Vec<&Tia> = (0..n.min(900)).map(|i| &ds[(i * 7919 + i / n) % n]).collect();
-    let mut huong: Vec<V3> = vec![];
-    for i in 0..27 {
-        let t = (i as f64 * 4.0).to_radians();
-        let n = ((360.0 * t.sin() / 4.0).round() as usize).max(1);
-        huong.extend((0..n).map(|j| {
-            let (s, c) = (std::f64::consts::TAU * j as f64 / n as f64).sin_cos();
-            [t.sin() * c, t.sin() * s, t.cos()]
-        }));
-    }
-    let mut diem: Vec<(f64, V3)> = huong.par_iter().map(|n| (cham_huong(n, &chinh, 2).0, *n)).collect();
-    diem.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // vài hướng tốt nhất, cách nhau ít nhất 12 độ
-    let mut ung: Vec<V3> = vec![];
-    for (_, n) in &diem {
-        if ung.iter().all(|m| cham(n, m) < 12f64.to_radians().cos()) {
-            ung.push(*n);
-        }
-        if ung.len() == 4 {
-            break;
-        }
-    }
-    let ca: Vec<&Tia> = ds.iter().collect();
-    let mut kq: Vec<(f64, M3, VungO)> = ung.iter().flat_map(|n| {
-        let (mut n, mut g) = (*n, 0.0);
-        for (buoc, rong, r) in [(1.0, 4.0, 2), (0.3, 1.2, 1)] {
-            let t = huong_quanh(&n, buoc, rong).into_par_iter().map(|m| (cham_huong(&m, &ca, r), m)).max_by(|a, b| a.0 .0.total_cmp(&b.0 .0)).unwrap();
-            (n, g) = (t.1, t.0 .1);
-        }
-        khop_luoc(&n, g, &ds, k)
-    }).collect();
-    kq.sort_by(|a, b| b.0.total_cmp(&a.0));
-    kq
+    TimTho::moi(a, k, 8.0).moi_huong()
 }
 
-fn khop_luoc(n: &V3, goc: f64, ds: &[Tia], k: &M3) -> Vec<(f64, M3, VungO)> {
+impl TimTho {
+    /// ngan: đoạn ngắn hơn chừng này pixel thì bỏ.
+    pub fn moi(a: &Xam, k: &M3, ngan: f64) -> TimTho {
+        let ki = nghich_dao(k);
+        let ds = doan_thang(a, ngan).iter().map(|s| {
+            let (r1, r2) = (nhan_v(&ki, &[s[0], s[1], 1.0]), nhan_v(&ki, &[s[2], s[3], 1.0]));
+            // cạnh ô thường ngắn; đừng để vài đoạn dài của đồ vật khác lấn át
+            Tia { r1, r2, m: dv(tich_co_huong(&r1, &r2)), w: (s[2] - s[0]).hypot(s[3] - s[1]).min(30.0) }
+        }).collect();
+        TimTho { ds, k: *k }
+    }
+
+    /// Như `tim_tho`, nhưng đã biết mặt bàn: n là hướng vuông góc với mặt bàn, chỉ ra xa camera, còn cao là camera cách mặt bàn mấy ô. Giá camera có thể đã
+    /// ngả đi vài độ. Trong hình còn bàn phím, máy tính với cạnh song song mặt bàn, nên lấy vài hướng xoay khác nhau chứ không chỉ hướng tốt nhất.
+    pub fn tren_mat(&self, n: &V3, cao: f64) -> Vec<(f64, M3, VungO)> {
+        if self.ds.len() < 60 {
+            return vec![];
+        }
+        let ca: Vec<&Tia> = self.ds.iter().collect();
+        let tho: Vec<([f64; 90], V3)> = huong_quanh(n, 1.0, 5.0).into_par_iter().map(|m| (diem_huong(&m, &ca, 2), m)).collect();
+        // góc xoay đo từ `co_so`, mà pháp tuyến đổi vài độ thì gốc đo hầu như không đổi: gộp theo góc được
+        let mut goc: Vec<(f64, usize, V3)> = (0..90).map(|g| {
+            let t = tho.iter().max_by(|a, b| a.0[g].total_cmp(&b.0[g])).unwrap();
+            (t.0[g], g, t.1)
+        }).collect();
+        goc.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut ung: Vec<(f64, usize, V3)> = vec![];
+        for g in goc {
+            let xa = |a: usize, b: usize| a.abs_diff(b).min(90 - a.abs_diff(b));
+            if ung.len() < 4 && ung.iter().all(|u| xa(u.1, g.1) > 6) && g.0 > 0.15 * ung.first().map_or(0.0, |u| u.0) {
+                ung.push(g);
+            }
+        }
+        let mut kq: Vec<(f64, M3, VungO)> = ung.into_par_iter().flat_map_iter(|(_, g, n)| {
+            let (_, g, n) = huong_quanh(&n, 0.3, 1.2).iter().map(|m| {
+                let d = diem_huong(m, &ca, 1);
+                let k = (g + 86..=g + 94).map(|i| i % 90).max_by(|&a, &b| d[a].total_cmp(&d[b])).unwrap();
+                (d[k], k, *m)
+            }).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+            khop_luoc(&n, g as f64 + 0.5, &self.ds, &self.k, Some((0.85 * cao, 1.18 * cao)))
+        }).collect();
+        kq.sort_by(|a, b| b.0.total_cmp(&a.0));
+        kq
+    }
+
+    /// Chưa biết gì về mặt phẳng: thử cả nửa cầu.
+    pub fn moi_huong(&self) -> Vec<(f64, M3, VungO)> {
+        let (ds, k) = (&self.ds, &self.k);
+        if ds.len() < 60 {
+            return vec![];
+        }
+        // quét cả nửa cầu thì một phần các đoạn là đủ: lấy cách quãng, không theo thứ tự
+        let n = ds.len();
+        let chinh: Vec<&Tia> = (0..n.min(900)).map(|i| &ds[(i * 7919 + i / n) % n]).collect();
+        let mut huong: Vec<V3> = vec![];
+        for i in 0..27 {
+            let t = (i as f64 * 4.0).to_radians();
+            let n = ((360.0 * t.sin() / 4.0).round() as usize).max(1);
+            huong.extend((0..n).map(|j| {
+                let (s, c) = (std::f64::consts::TAU * j as f64 / n as f64).sin_cos();
+                [t.sin() * c, t.sin() * s, t.cos()]
+            }));
+        }
+        let mut diem: Vec<(f64, V3)> = huong.par_iter().map(|n| (cham_huong(n, &chinh, 2).0, *n)).collect();
+        diem.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // vài hướng tốt nhất, cách nhau ít nhất 12 độ
+        let mut ung: Vec<V3> = vec![];
+        for (_, n) in &diem {
+            if ung.iter().all(|m| cham(n, m) < 12f64.to_radians().cos()) {
+                ung.push(*n);
+            }
+            if ung.len() == 4 {
+                break;
+            }
+        }
+        let ca: Vec<&Tia> = ds.iter().collect();
+        let mut kq: Vec<(f64, M3, VungO)> = ung.iter().flat_map(|n| {
+            let (mut n, mut g) = (*n, 0.0);
+            for (buoc, rong, r) in [(1.0, 4.0, 2), (0.3, 1.2, 1)] {
+                let t = huong_quanh(&n, buoc, rong).into_par_iter().map(|m| (cham_huong(&m, &ca, r), m)).max_by(|a, b| a.0 .0.total_cmp(&b.0 .0)).unwrap();
+                (n, g) = (t.1, t.0 .1);
+            }
+            khop_luoc(&n, g, ds, k, None)
+        }).collect();
+        kq.sort_by(|a, b| b.0.total_cmp(&a.0));
+        kq
+    }
+}
+
+/// cao: camera cách mặt phẳng từ mấy tới mấy ô, nếu đã biết.
+fn khop_luoc(n: &V3, goc: f64, ds: &[Tia], k: &M3, cao: Option<(f64, f64)>) -> Vec<(f64, M3, VungO)> {
     let (a, b) = co_so(n);
     let (s, c) = goc.to_radians().sin_cos();
     let ea = [0, 1, 2].map(|i| c * a[i] + s * b[i]); // hướng của họ thứ nhất
@@ -347,16 +404,16 @@ fn khop_luoc(n: &V3, goc: f64, ds: &[Tia], k: &M3) -> Vec<(f64, M3, VungO)> {
         if qa.len().min(qb.len()) < 20 {
             continue;
         }
-        const F0: f64 = 6.0;
         const DF: f64 = 0.05;
-        const N: usize = 2480;
-        let d: Vec<f64> = luoc(&qa, F0, DF, N).iter().zip(luoc(&qb, F0, DF, N)).map(|(a, b)| a * b).collect();
+        // 1/bước chính là số ô từ camera tới mặt phẳng
+        let (f0, so) = cao.map_or((6.0, 2480), |(a, b)| (a, ((b - a) / DF) as usize + 1));
+        let d: Vec<f64> = luoc(&qa, f0, DF, so).iter().zip(luoc(&qb, f0, DF, so)).map(|(a, b)| a * b).collect();
         let lon = |tu: usize, den: usize| (tu..den).max_by(|&a, &b| d[a].total_cmp(&d[b]));
-        let mut i = lon(0, N).unwrap();
+        let mut i = lon(0, so).unwrap();
         // lược dày gấp đôi, gấp ba cũng khớp nên lấy bước thưa nhất còn khớp tốt
-        for chia in [4.0, 3.0, 2.0] {
-            let f = (F0 + i as f64 * DF) / chia;
-            let o = |f: f64| (((f - F0) / DF).ceil().max(0.0) as usize).min(N);
+        for chia in if cao.is_none() { vec![4.0, 3.0, 2.0] } else { vec![] } {
+            let f = (f0 + i as f64 * DF) / chia;
+            let o = |f: f64| (((f - f0) / DF).ceil().max(0.0) as usize).min(so);
             if let Some(g) = lon(o(0.98 * f), o(1.02 * f)) {
                 if d[g] > 0.55 * d[i] {
                     i = g;
@@ -367,7 +424,7 @@ fn khop_luoc(n: &V3, goc: f64, ds: &[Tia], k: &M3) -> Vec<(f64, M3, VungO)> {
         if d[i] < 0.12 {
             continue;
         }
-        let f = F0 + i as f64 * DF;
+        let f = f0 + i as f64 * DF;
         let (s, y0, x0) = (1.0 / f, pha(&qa, f) / f, pha(&qb, f) / f);
         let h = nhan(k, &[0, 1, 2].map(|i| [s * ea[i], s * eb[i], x0 * ea[i] + y0 * eb[i] + n[i]]).concat().try_into().unwrap());
         // mảng 5x5 ô có nhiều cạnh ô nằm đúng vị trí nhất: nơi bắt đầu dò kỹ

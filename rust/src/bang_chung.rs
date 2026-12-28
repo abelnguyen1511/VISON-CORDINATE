@@ -123,6 +123,12 @@ fn h_cuoi(n: usize, w: usize) -> usize {
 
 impl SoGiay {
     pub fn moi(a: &AnhYuv, c: &Chuan) -> SoGiay {
+        SoGiay::theo(a, c, &[])
+    }
+
+    /// giay: những pixel của ảnh chắc chắn đang là giấy trống, để biết giấy lúc này sáng bao nhiêu. Ít quá thì đành lấy theo cả tờ, và khi đó vật mà che quá
+    /// nửa tờ giấy là lấy nhầm độ sáng của vật.
+    pub fn theo(a: &AnhYuv, c: &Chuan, giay: &[(f32, f32)]) -> SoGiay {
         let k = &c.khung;
         let (w, h) = (k.x1 - k.x0, k.y1 - k.y0);
         let y = nua(a, k);
@@ -130,7 +136,11 @@ impl SoGiay {
         mo_hop(&y, w, h, 1, &mut ym);
         mo_hop(&ym, w, h, 3, &mut yb);
         let [mut u, mut v] = mau_uv(a, k);
-        let thua = || (0..w * h).step_by(7).filter(|&k| c.trong[k] > 0);
+        let mut cho: Vec<usize> = giay.iter().map(|p| ((p.0 / 2.0) as usize, (p.1 / 2.0) as usize)).filter(|p| (k.x0..k.x1).contains(&p.0) && (k.y0..k.y1).contains(&p.1)).map(|p| (p.1 - k.y0) * w + p.0 - k.x0).filter(|&k| c.trong[k] > 0).collect();
+        if cho.len() < 400 {
+            cho = (0..w * h).step_by(7).filter(|&k| c.trong[k] > 0).collect();
+        }
+        let thua = || cho.iter().copied();
         // đèn đổi màu, đổi sáng làm cả tờ giấy lệch đi một lượng như nhau
         let (du, dv) = (giua(thua().map(|k| u[k] - c.u[k]), -32.0, 32.0), giua(thua().map(|k| v[k] - c.v[k]), -32.0, 32.0));
         let g0 = giua(thua().map(|k| ym[k].max(0.0) / c.ym[k].max(6.0)), 0.0, 4.0).max(0.05);
@@ -354,6 +364,36 @@ fn san(a: &SoGiay, t: &[f32], w: usize, v: &Vung) -> Vec<f32> {
         }
     }
     t
+}
+
+/// Chỗ trong đa giác v của ảnh có phải chỉ còn là giấy trống không: đúng màu giấy, và so với giấy trống thì chỗ nào cũng tối đi như nhau (nằm gọn trong bóng tay
+/// cũng vậy). None: chỗ đó nhỏ quá hay ở ngoài tờ giấy nên không biết.
+pub fn la_giay(a: &AnhYuv, c: &Chuan, v: &[(f64, f64)]) -> Option<bool> {
+    let k = &c.khung;
+    let (w, h) = (k.x1 - k.x0, k.y1 - k.y0);
+    // một điểm sáng bằng mấy phần giấy trống, màu lệch bao nhiêu
+    let doc = |i: usize, j: usize| -> Option<[f32; 3]> {
+        let q = j * w + i;
+        if i < 1 || j < 1 || i + 1 >= w || j + 1 >= h || c.trong[q] == 0 || k.x0 + i < 1 || k.y0 + j < 1 || 2 * (k.x0 + i) + 4 > a.w || 2 * (k.y0 + j) + 4 > a.h {
+            return None;
+        }
+        let (x, y) = (k.x0 + i, k.y0 + j);
+        let sang: u32 = (2 * y - 2..2 * y + 4).map(|n| a.y[n * a.w + 2 * x - 2..][..6].iter().map(|v| *v as u32).sum::<u32>()).sum();
+        let mau = |t: usize| (y - 1..y + 2).map(|n| (x - 1..x + 2).map(|m| a.uv[n * a.w + 2 * m + t] as u32).sum::<u32>()).sum::<u32>() as f32 / 9.0 - 128.0;
+        Some([(sang as f32 / 36.0 - 16.0).max(0.0) / c.ym[q].max(6.0), mau(0) - c.u[q], mau(1) - c.v[q]])
+    };
+    let mut o = vec![];
+    let b: Vec<(f64, f64)> = v.iter().map(|p| (p.0 / 2.0 - k.x0 as f64, p.1 / 2.0 - k.y0 as f64)).collect();
+    to_da_giac(&[b], w, h, 0, 0, |j, x0, x1| o.extend((x0..x1).filter(|i| (i + j) % 2 == 0).filter_map(|i| doc(i, j))));
+    if o.len() < 20 {
+        return None;
+    }
+    // cả tờ giấy lúc này sáng bao nhiêu, ngả màu gì
+    let ca: Vec<[f32; 3]> = (0..h).step_by(h / 24 + 1).flat_map(|j| (0..w).step_by(w / 32 + 1).map(move |i| (i, j))).filter_map(|(i, j)| doc(i, j)).collect();
+    let (g, du, dv) = (giua(ca.iter().map(|p| p[0]), 0.0, 4.0), giua(ca.iter().map(|p| p[1]), -32.0, 32.0), giua(ca.iter().map(|p| p[2]), -32.0, 32.0));
+    let s = giua(o.iter().map(|p| p[0]), 0.0, 4.0).max(0.01);
+    let dung = o.iter().filter(|p| (p[0] / s - 1.0).abs() < 0.15 && (p[1] - du).hypot(p[2] - dv) < 6.0).count();
+    Some((0.5 * g..1.3 * g).contains(&s) && dung * 100 > o.len() * 85)
 }
 
 #[cfg(test)]

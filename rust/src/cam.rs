@@ -103,16 +103,24 @@ impl Drop for Ong {
     }
 }
 
-/// Camera CSI (IMX219) ở chế độ 1640x1232, trọn góc nhìn.
+/// Khung 60 hình/giây của IMX219: phần giữa của khung 1640x1232, cùng cỡ pixel. Góc trái trên và cỡ của nó (đo trên ảnh thật, cả hai camera).
+pub const NHANH: [usize; 4] = [180, 256, 1280, 720];
+
+/// Camera CSI (IMX219) ở chế độ 1640x1232, trọn góc nhìn; hay chế độ 60 hình/giây chỉ có phần giữa (`NHANH`).
 pub struct CamCsi {
     pub so: i32,
     pub fps: i32,
+    co: (usize, usize),
     ong: Option<Ong>,
 }
 
 impl CamCsi {
     pub fn moi(so: i32, fps: i32) -> CamCsi {
-        CamCsi { so, fps, ong: None }
+        CamCsi { so, fps, co: (RONG, CAO), ong: None }
+    }
+
+    pub fn nhanh(so: i32) -> CamCsi {
+        CamCsi { so, fps: 60, co: (NHANH[2], NHANH[3]), ong: None }
     }
 }
 
@@ -122,9 +130,9 @@ impl Nguon for CamCsi {
             return Err(format!("Camera đang được chương trình khác dùng: {lenh} (PID {pid}). Dừng nó thì ở đây tự chạy tiếp"));
         }
         self.ong = Some(Ong::mo(&format!(
-            "nvarguscamerasrc sensor-id={} ee-mode=0 tnr-mode=1 ! video/x-raw(memory:NVMM),width={RONG},height={CAO},framerate={}/1 ! \
+            "nvarguscamerasrc sensor-id={} ee-mode=0 tnr-mode=1 ! video/x-raw(memory:NVMM),width={},height={},framerate={}/1 ! \
              nvvidconv ! video/x-raw,format=NV12 ! appsink name=ra max-buffers=1 drop=true sync=false",
-            self.so, self.fps
+            self.so, self.co.0, self.co.1, self.fps
         ))?);
         Ok(None)
     }

@@ -106,36 +106,93 @@ impl GoTrong {
         t
     }
 
-    /// Mặt gỗ trống nhìn từ thế mới: lưới của ảnh gỗ trống nằm ở h, ảnh cỡ w x hh.
-    pub fn nhin(&self, h: &M3, w: usize, hh: usize) -> AnhYuv {
+    /// Riêng lớp sáng của `nhin`.
+    pub fn nhin_y(&self, h: &M3, w: usize, hh: usize) -> Vec<u8> {
         let g = nhan(&self.luoi.h, &nghich_dao(h));
         let a = &self.anh;
+        let lay = |i: f64, j: f64| {
+            let (u, v) = chieu(&g, i, j);
+            let (u, v) = (u.clamp(1.0, a.w as f64 - 3.0) as f32, v.clamp(1.0, a.h as f64 - 3.0) as f32);
+            let (x, z) = (u as usize, v as usize);
+            let (p, q) = (cr(u - x as f32), cr(v - z as f32));
+            let mut s = 0.0;
+            for (r, q) in q.iter().enumerate() {
+                let d = &a.y[(z + r - 1) * a.w + x - 1..][..4];
+                s += q * (p[0] * d[0] as f32 + p[1] * d[1] as f32 + p[2] * d[2] as f32 + p[3] * d[3] as f32);
+            }
+            s
+        };
         let mut y = vec![0u8; w * hh];
         y.par_chunks_mut(w).enumerate().for_each(|(j, o)| {
-            for (i, o) in o.iter_mut().enumerate() {
-                let (u, v) = chieu(&g, i as f64, j as f64);
-                let (u, v) = (u.clamp(1.0, a.w as f64 - 3.0) as f32, v.clamp(1.0, a.h as f64 - 3.0) as f32);
-                let (x, z) = (u as usize, v as usize);
-                let (p, q) = (cr(u - x as f32), cr(v - z as f32));
-                let mut s = 0.0;
-                for (r, q) in q.iter().enumerate() {
-                    let d = &a.y[(z + r - 1) * a.w + x - 1..][..4];
-                    s += q * (p[0] * d[0] as f32 + p[1] * d[1] as f32 + p[2] * d[2] as f32 + p[3] * d[3] as f32);
+            for (k, o) in o.chunks_mut(32).enumerate() {
+                let (i0, j) = (k * 32, j as f64);
+                // nhìn từ xa hơn thì một pixel ở đây gom nhiều pixel của ảnh trống: lấy trung bình, không thì nét kẻ mảnh bị răng cưa
+                let co = self.co_lai(&g, i0 as f64 + 16.0, j);
+                if co == (1, 1) {
+                    o.iter_mut().enumerate().for_each(|(i, o)| *o = (lay((i0 + i) as f64, j) + 0.5).clamp(0.0, 255.0) as u8);
+                    continue;
                 }
-                *o = (s + 0.5).clamp(0.0, 255.0) as u8;
+                let (nx, ny) = (co.0 as f64, co.1 as f64);
+                for (i, o) in o.iter_mut().enumerate() {
+                    let mut s = 0.0;
+                    for b in 0..co.1 {
+                        for a in 0..co.0 {
+                            s += lay((i0 + i) as f64 + (a as f64 + 0.5) / nx - 0.5, j + (b as f64 + 0.5) / ny - 0.5);
+                        }
+                    }
+                    *o = (s / (nx * ny) as f32 + 0.5).clamp(0.0, 255.0) as u8;
+                }
             }
         });
+        y
+    }
+
+    /// Quanh pixel (i, j) của góc nhìn mới, ảnh trống bị co lại mấy lần theo chiều ngang và chiều dọc; gần như không co thì (1, 1). g: góc nhìn mới sang ảnh trống.
+    fn co_lai(&self, g: &M3, i: f64, j: f64) -> (usize, usize) {
+        let (a, w) = (&self.anh, g[6] * i + g[7] * j + g[8]);
+        let (o, p, q) = (chieu(g, i, j), chieu(g, i + 1.0, j), chieu(g, i, j + 1.0));
+        // ngoài ảnh trống thì không có gì để lấy
+        if w.abs() < 1e-9 || !(o.0 > -64.0 && o.1 > -64.0 && o.0 < a.w as f64 + 64.0 && o.1 < a.h as f64 + 64.0) {
+            return (1, 1);
+        }
+        let n = |p: (f64, f64)| {
+            let t = (p.0 - o.0).hypot(p.1 - o.1);
+            if t > 1.3 { (t.ceil() as usize).min(5) } else { 1 }
+        };
+        (n(p), n(q))
+    }
+
+    /// Mặt gỗ trống nhìn từ thế mới: lưới của ảnh gỗ trống nằm ở h, ảnh cỡ w x hh.
+    pub fn nhin(&self, h: &M3, w: usize, hh: usize) -> AnhYuv {
+        let y = self.nhin_y(h, w, hh);
+        let g = nhan(&self.luoi.h, &nghich_dao(h));
+        let a = &self.anh;
         let mut uv = vec![0u8; w * hh / 2];
         let (cw, ch) = (a.w / 2, a.h / 2);
+        let lay = |i: f64, j: f64| {
+            let (u, v) = chieu(&g, i, j);
+            let (u, v) = (((u - 0.5) / 2.0).clamp(0.0, cw as f64 - 1.001) as f32, ((v - 0.5) / 2.0).clamp(0.0, ch as f64 - 1.001) as f32);
+            let (x, z) = (u as usize, v as usize);
+            let (p, q) = (u - x as f32, v - z as f32);
+            [0, 1].map(|c| {
+                let f = |x: usize, z: usize| a.uv[z * a.w + 2 * x + c] as f32;
+                (f(x, z) * (1.0 - p) + f(x + 1, z) * p) * (1.0 - q) + (f(x, z + 1) * (1.0 - p) + f(x + 1, z + 1) * p) * q
+            })
+        };
         uv.par_chunks_mut(w).enumerate().for_each(|(j, o)| {
-            for (i, o) in o.chunks_exact_mut(2).enumerate() {
-                let (u, v) = chieu(&g, 2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5);
-                let (u, v) = (((u - 0.5) / 2.0).clamp(0.0, cw as f64 - 1.001) as f32, ((v - 0.5) / 2.0).clamp(0.0, ch as f64 - 1.001) as f32);
-                let (x, z) = (u as usize, v as usize);
-                let (p, q) = (u - x as f32, v - z as f32);
-                for (c, o) in o.iter_mut().enumerate() {
-                    let f = |x: usize, z: usize| a.uv[z * a.w + 2 * x + c] as f32;
-                    *o = ((f(x, z) * (1.0 - p) + f(x + 1, z) * p) * (1.0 - q) + (f(x, z + 1) * (1.0 - p) + f(x + 1, z + 1) * p) * q + 0.5) as u8;
+            for (k, o) in o.chunks_mut(32).enumerate() {
+                let (i0, j) = ((k * 32) as f64 + 0.5, 2.0 * j as f64 + 0.5);
+                let (nx, ny) = self.co_lai(&g, i0 + 16.0, j);
+                for (i, o) in o.chunks_exact_mut(2).enumerate() {
+                    let mut s = [0f32; 2];
+                    for b in 0..ny {
+                        for a in 0..nx {
+                            let t = lay(i0 + 2.0 * i as f64 + 2.0 * ((a as f64 + 0.5) / nx as f64 - 0.5), j + 2.0 * ((b as f64 + 0.5) / ny as f64 - 0.5));
+                            (s[0], s[1]) = (s[0] + t[0], s[1] + t[1]);
+                        }
+                    }
+                    let n = (nx * ny) as f32;
+                    (o[0], o[1]) = ((s[0] / n + 0.5) as u8, (s[1] / n + 0.5) as u8);
                 }
             }
         });
@@ -196,6 +253,14 @@ impl Canh {
         hop_le.par_chunks_mut(hw).enumerate().for_each(|(j, o)| o.iter_mut().enumerate().for_each(|(i, o)| *o = co_hinh(&doi, 2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5) as u8));
         let mot = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
         Canh::tu_nen(luoi, k, mot, go.nhin(&luoi.h, w, h), MatNen::GIAY, hop_le)
+    }
+
+    /// Như `co_dinh`, nhưng ảnh giấy trống đã được dựng sẵn cho đúng góc nhìn này.
+    pub fn co_san(luoi: Luoi, k: &M3, nen: AnhYuv, co_hinh: impl Fn(f64, f64) -> bool + Sync) -> Canh {
+        let hw = nen.w / 2;
+        let mut hop_le = vec![0u8; hw * (nen.h / 2)];
+        hop_le.par_chunks_mut(hw).enumerate().for_each(|(j, o)| o.iter_mut().enumerate().for_each(|(i, o)| *o = co_hinh(2.0 * i as f64 + 0.5, 2.0 * j as f64 + 0.5) as u8));
+        Canh::tu_nen(luoi, k, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], nen, MatNen::GIAY, hop_le)
     }
 
     fn tu_nen(luoi: Luoi, k: &M3, den_go: M3, nen: AnhYuv, loai: MatNen, hop_le: Vec<u8>) -> Canh {

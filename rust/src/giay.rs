@@ -4,9 +4,11 @@
 //! (`hieu_chuan_giay.py`, ghi ở `du_lieu/hai_cam.json`). Lúc chạy chỉ so ảnh với ảnh giấy trống hôm đo: từng mảng nhỏ quanh các giao điểm dời đi đâu thì
 //! suy ra camera đã nghiêng bao nhiêu. Nhờ vậy giá bìa có rung hay ngả đi một chút thì toạ độ vẫn đúng.
 use crate::canh::{Canh, GoTrong};
+use crate::giay_trong::{anh_net, tach_net};
 use crate::hinh_hoc::{chieu, nhan, TuThe, M3, V3};
 use crate::luoi::Luoi;
 use crate::meo::{lam_meo, Meo};
+use crate::soi_luoi::SoiLuoi;
 use crate::tach::AnhYuv;
 use rayon::prelude::*;
 use std::path::Path;
@@ -16,14 +18,14 @@ pub const RONG: usize = 1640;
 pub const CAO: usize = 1232;
 
 /// Mảng mẫu: vuông cạnh 2 R + 1.
-const R: i32 = 16;
+pub(crate) const R: i32 = 16;
 /// Dò quanh chỗ dự đoán xa chừng này pixel.
 const DO: i32 = 8;
 /// Dò thô trên ảnh thu nhỏ 4 lần: nửa cạnh mẫu, và dò xa bao nhiêu (pixel của ảnh nhỏ).
 const R4: i32 = 12;
 const DO4: i32 = 12;
 /// Sát mép ảnh gốc chừng này pixel thì không dùng: chỗ đó phần khử méo và các bộ lọc trộn với chỗ không có hình.
-const MEP: f64 = 8.0;
+pub(crate) const MEP: f64 = 8.0;
 /// Giữ nhiều nhất chừng này mảng cho nhanh.
 const NHIEU_MAU: usize = 160;
 
@@ -47,6 +49,18 @@ pub struct CamGiay {
     pub tt: TuThe,
     /// Ảnh giấy trống (trọn khung, đã khử méo) và lưới trên đó
     pub go: GoTrong,
+    /// Ảnh đó tách riêng nét kẻ, giấy trắng đều một mức; và nét kẻ đậm chừng nào (`giay_trong`)
+    pub(crate) phang: GoTrong,
+    pub(crate) dam: f64,
+    /// Các giao điểm đã đo trên giấy (x, y, z)
+    pub diem: Vec<V3>,
+    /// Mẫu cắt từ ảnh giấy trống
+    pub mau: BoMau,
+}
+
+/// Các mảng mẫu cắt từ ảnh giấy trống, nhìn từ một chỗ đứng. Giấy dời xa thì hình trong mảng co lại, xoay đi, nên phải cắt lại (`CamGiay::mau_tu`).
+pub struct BoMau {
+    k: M3,
     mau: Vec<Mau>,
 }
 
@@ -227,7 +241,7 @@ fn xoay(w: [f64; 3]) -> M3 {
 }
 
 /// Chỗ đứng của camera sao cho các điểm p hiện ra đúng ở q, bỏ dần những cặp lệch quá `c` pixel. Trả về chỗ đứng và độ lệch của từng cặp.
-fn dat_camera(dau: &TuThe, ds: &[(V3, (f64, f64))], c: f64) -> Option<(TuThe, Vec<f64>)> {
+pub(crate) fn dat_camera(dau: &TuThe, ds: &[(V3, (f64, f64))], c: f64) -> Option<(TuThe, Vec<f64>)> {
     let mut tt = *dau;
     let lech = |tt: &TuThe| -> Vec<(f64, f64)> { ds.iter().map(|(p, q)| { let (u, v, _) = tt.chieu3(p); (u - q.0, v - q.1) }).collect() };
     let mut ban = {
@@ -290,29 +304,13 @@ impl CamGiay {
     /// diem: các giao điểm trên giấy (x, y, z).
     pub fn moi(so: i32, tt: TuThe, d: Meo, anh: AnhYuv, (cot, hang): (i32, i32), diem: &[V3]) -> CamGiay {
         let k = tt.k;
-        let a = LopSang::cua(&anh, 0, 0);
-        let (n4, w4, h4) = nho4(&a);
-        let a4 = LopSang { d: &n4, w: w4, h: h4, x0: 0, y0: 0 };
-        let mut mau: Vec<Mau> = diem.par_iter().filter_map(|p| {
+        let mau = BoMau::cat(&k, &anh, diem, |p| {
             let (u, v, z) = tt.chieu3(p);
-            if z <= 0.0 || !hop_le(&k, &d, u, v, R as f64 + 4.0) {
-                return None;
-            }
-            let (i, j) = (u.round() as i32, v.round() as i32);
-            let m = lay_mau(&a, i, j, R)?;
-            let (u4, v4) = ((u - 1.5) / 4.0, (v - 1.5) / 4.0);
-            Some(Mau { p: *p, le: (u - i as f64, v - j as f64), d: m, d4: lay_mau(&a4, u4.round() as i32, v4.round() as i32, R4).unwrap_or_default(), le4: (u4 - u4.round(), v4 - v4.round()) })
-        }).collect();
-        if mau.len() > NHIEU_MAU {
-            // giữ rải đều
-            let n = mau.len();
-            let mut i = 0;
-            mau.retain(|_| {
-                i += 1;
-                (i * NHIEU_MAU) / n != ((i - 1) * NHIEU_MAU) / n
-            });
-        }
-        CamGiay { so, k, d, tt, go: GoTrong { anh, luoi: Luoi { h: tt.h_tai(0.0), cot, hang } }, mau }
+            (z > 0.0 && hop_le(&k, &d, u, v, R as f64 + 4.0)).then_some((u, v))
+        });
+        let luoi = Luoi { h: tt.h_tai(0.0), cot, hang };
+        let (net, dam) = tach_net(&anh, &tt, diem, |u, v| hop_le(&k, &d, u, v, R as f64));
+        CamGiay { so, k, d, tt, go: GoTrong { anh, luoi }, phang: anh_net(net, luoi), dam, diem: diem.to_vec(), mau }
     }
 
     /// Lưới của tờ giấy khi camera đứng ở `tt`, trên phần ảnh cắt từ (x0, y0).
@@ -327,6 +325,82 @@ impl CamGiay {
             let (a, b) = chieu(doi, u, v);
             hop(a, b)
         })
+    }
+
+    /// Để soi vạch kẻ nào còn thấy khi camera đứng ở `tt`.
+    pub fn soi_luoi(&self, tt: &TuThe) -> SoiLuoi {
+        SoiLuoi::moi(&TuThe { k: self.k, ..*tt }, &self.diem, |u, v| hop_le(&self.k, &self.d, u, v, MEP))
+    }
+
+    /// Bám từ chỗ đứng `doan` (lệch không quá chục pixel), bằng mẫu nhìn từ chỗ đứng lúc đo. ro(u, v): chỗ đó (toạ độ trọn khung) có đang nhìn rõ giấy trống không.
+    pub fn bam(&self, a: &LopSang, doan: &TuThe, ro: impl Fn(f64, f64) -> bool + Sync) -> KetBam {
+        self.mau.bam(a, doan, ro)
+    }
+
+    /// Tìm lại tờ giấy khi camera có thể đã lệch tới khoảng 45 pixel so với `doan`.
+    pub fn tim(&self, a: &LopSang, doan: &TuThe, ro: impl Fn(f64, f64) -> bool + Sync) -> KetBam {
+        self.mau.tim(a, doan, ro)
+    }
+
+    pub fn doi(&self, a: &TuThe, b: &TuThe) -> f64 {
+        self.mau.doi(a, b)
+    }
+}
+
+impl BoMau {
+    /// cho(p): giao điểm p nằm ở pixel nào của `anh`; None nếu quanh đó không có hình thật.
+    pub(crate) fn cat(k: &M3, anh: &AnhYuv, diem: &[V3], cho: impl Fn(&V3) -> Option<(f64, f64)> + Sync) -> BoMau {
+        let a = LopSang::cua(anh, 0, 0);
+        let (n4, w4, h4) = nho4(&a);
+        let a4 = LopSang { d: &n4, w: w4, h: h4, x0: 0, y0: 0 };
+        let mut mau: Vec<Mau> = diem.par_iter().filter_map(|p| {
+            let (u, v) = cho(p)?;
+            let (i, j) = (u.round() as i32, v.round() as i32);
+            let m = lay_mau(&a, i, j, R)?;
+            let (u4, v4) = ((u - 1.5) / 4.0, (v - 1.5) / 4.0);
+            Some(Mau { p: *p, le: (u - i as f64, v - j as f64), d: m, d4: lay_mau(&a4, u4.round() as i32, v4.round() as i32, R4).unwrap_or_default(), le4: (u4 - u4.round(), v4 - v4.round()) })
+        }).collect();
+        if mau.len() > NHIEU_MAU {
+            // giữ rải đều
+            let n = mau.len();
+            let mut i = 0;
+            mau.retain(|_| {
+                i += 1;
+                (i * NHIEU_MAU) / n != ((i - 1) * NHIEU_MAU) / n
+            });
+        }
+        BoMau { k: *k, mau }
+    }
+
+    /// Thêm mẫu của những giao điểm chưa có.
+    pub fn them(&mut self, kia: BoMau) {
+        let da: Vec<V3> = self.mau.iter().map(|m| m.p).collect();
+        self.mau.extend(kia.mau.into_iter().filter(|m| !da.contains(&m.p)));
+    }
+
+    /// Có bao nhiêu mảng.
+    pub fn so(&self) -> usize {
+        self.mau.len()
+    }
+
+    /// Soát nhanh: tờ giấy còn nằm đúng ở `tt` không. Chỉ xem vài chục mảng, và chỉ dò quanh chỗ cũ ba pixel. Không chắc thì trả về false, lúc đó hãy `bam`.
+    pub fn con_dung(&self, a: &LopSang, tt: &TuThe) -> bool {
+        let tt = TuThe { k: self.k, ..*tt };
+        let buoc = (self.mau.len() / 48).max(1);
+        let kq: Vec<Option<(f64, f64)>> = self.mau.par_iter().step_by(buoc).filter_map(|m| {
+            let (u, v, z) = tt.chieu3(&m.p);
+            let le = (R + 5) as f64;
+            (z > 0.0 && u > le && v > le && u < a.w as f64 - le && v < a.h as f64 - le).then(|| tim_mau(a, &m.d, u - m.le.0, v - m.le.1, R, 3).filter(|t| t.2 > 0.75).map(|t| (t.0 + m.le.0 - u, t.1 + m.le.1 - v)))
+        }).collect();
+        let mut d: Vec<(f64, f64)> = kq.iter().flatten().copied().collect();
+        if d.len() < 16 || d.len() * 5 < 2 * kq.len() {
+            return false;
+        }
+        let k = d.len() / 2;
+        let x = d.select_nth_unstable_by(k, |a, b| a.0.total_cmp(&b.0)).1 .0;
+        let y = d.select_nth_unstable_by(k, |a, b| a.1.total_cmp(&b.1)).1 .1;
+        // cả đám cùng dời, hay mỗi mảng dời một kiểu (giấy xoay), đều là không còn đúng chỗ
+        x.hypot(y) < 0.8 && d.iter().filter(|d| d.0.hypot(d.1) < 1.5).count() * 4 > 3 * d.len()
     }
 
     /// Bám từ chỗ đứng `doan` (lệch không quá chục pixel). ro(u, v): chỗ đó (toạ độ trọn khung) có đang nhìn rõ giấy trống không.
@@ -373,12 +447,12 @@ impl CamGiay {
     /// Từ các mảng tìm được, suy ra chỗ đứng của camera. c: lệch bao nhiêu pixel thì coi là khớp nhầm.
     fn chot(&self, doan: &TuThe, kq: &[Option<(V3, (f64, f64))>], c: f64) -> KetBam {
         let ds: Vec<_> = kq.iter().flatten().copied().collect();
-        if ds.len() < 16 || ds.len() * 3 < kq.len() {
+        if ds.len() < 16 || ds.len() * 5 < kq.len() {
             return KetBam::Truot;
         }
         let Some((tt, e)) = dat_camera(doan, &ds, c) else { return KetBam::Truot };
         let tot: Vec<usize> = (0..ds.len()).filter(|&i| e[i] < 2.0 * c).collect();
-        if tot.len() < 16 || tot.len() * 3 < kq.len() {
+        if tot.len() < 16 || tot.len() * 5 < kq.len() {
             return KetBam::Truot;
         }
         if !du_rong(&tot.iter().map(|&i| ds[i].0).collect::<Vec<_>>()) {
@@ -440,10 +514,18 @@ impl CamGiay {
     }
 }
 
+/// Phần ảnh gốc mà camera thật sự đưa ra: x0, y0, x1, y1. Đặt một lần lúc mở chương trình.
+pub static KHUNG_THAT: std::sync::OnceLock<[f64; 4]> = std::sync::OnceLock::new();
+
 /// Pixel (u, v) của ảnh đã khử méo có lấy được từ ảnh gốc không (cách mép ít nhất `le` pixel).
 pub fn hop_le(k: &M3, d: &Meo, u: f64, v: f64, le: f64) -> bool {
+    // ở quá xa khung hình thì công thức méo gập ngược vào trong, trông như có hình
+    if !(u >= -0.5 && v >= -0.5 && u <= RONG as f64 - 0.5 && v <= CAO as f64 - 0.5) {
+        return false;
+    }
     let (x, y) = lam_meo(k, d, u, v);
-    x >= le && y >= le && x <= RONG as f64 - 1.0 - le && y <= CAO as f64 - 1.0 - le
+    let k = KHUNG_THAT.get().copied().unwrap_or([0.0, 0.0, RONG as f64, CAO as f64]);
+    x >= k[0] + le && y >= k[1] + le && x <= k[2] - 1.0 - le && y <= k[3] - 1.0 - le
 }
 
 /// Hai camera cùng nhìn một tờ giấy.
@@ -537,7 +619,7 @@ pub(crate) mod thu {
     fn camera_nga_di_van_bam_duoc() {
         let tt = camera_giay();
         let c = CamGiay::moi(1, tt, [0.0; 5], ve(&tt, 1.0), (19, 27), &diem());
-        assert!(c.mau.len() > 100, "{}", c.mau.len());
+        assert!(c.mau.so() > 100, "{}", c.mau.so());
         // giá bìa ngả 0,6 độ và phòng tối đi: 6 pixel
         let t = [tt.t[0] + 0.01, tt.t[1] - 0.05, tt.t[2] + 0.08];
         let moi = TuThe { r: nhan(&xoay([0.0085, 0.002, -0.001]), &tt.r), t, ..tt };

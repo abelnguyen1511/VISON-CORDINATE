@@ -4,6 +4,7 @@ mod cam;
 mod khoanh;
 mod mang;
 mod nen;
+mod edgetam;
 
 use cam::Nguon;
 use rayon::prelude::*;
@@ -11,21 +12,22 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tam_go::bam::{thu_nho, Bam};
+use tam_go::bam::{Bam, Nho, The};
 use tam_go::anh::{danh_so, dao, no, to_da_giac, vien};
-use tam_go::bang_chung::{gop, SoGiay, CON_NGO};
+use tam_go::bang_chung::{gop, la_giay, SoGiay, CON_NGO};
 use tam_go::canh::Canh;
-use tam_go::giay::{CamGiay, HaiCam, KetBam, LopSang, CAO, RONG};
-use tam_go::hinh_hoc::{chieu, nghich_dao, TuThe, M3};
+use tam_go::giay::{hop_le, BoMau, CamGiay, HaiCam, KetBam, LopSang, CAO, RONG};
+use tam_go::hinh_hoc::{chieu, chuyen_vi, nghich_dao, nhan, nhan_v, TuThe, M3};
 use tam_go::hoi::{hop_bao, CauHoi, OCat, TraLoi};
-use tam_go::luoi::Luoi;
 use tam_go::nhan_lai::{lech_mau, Dang, So, Thay};
 use tam_go::mat_na::{bao_loi, dien_tich, giao_loi};
 use tam_go::meo::{KhuMeo, Lop};
+use tam_go::soi_luoi::{con_vach, SoiLuoi};
 use tam_go::tach::AnhYuv;
 
 static DUNG: AtomicBool = AtomicBool::new(false);
@@ -43,12 +45,28 @@ const VUN: f64 = 0.4;
 const YEN: f64 = 0.2;
 /// Lúc có vật đang động thì mỗi lần chỉ hỏi chừng này lượt
 const LUOT_NHANH: usize = 2;
-/// Đang động mà viền mới nhỏ hơn viền cũ chừng này thì là tay đang che bớt vật: giữ hình cũ
-const CHE: f64 = 0.85;
-/// AI không thấy vật đã biết chừng này lần liền thì coi như nó đi rồi
-const HUT: u32 = 4;
+/// Chỗ AI thấy vật lòi ra ngoài viền cũ dưới chừng này phần thì vật vẫn nằm đó (có khi bị che bớt): giữ viền cũ
+const LOI_RA: f64 = 0.1;
+/// Chỉ còn hở dưới chừng này phần của vật thì chưa đủ để biết nó đi đâu: coi như đang khuất
+const MAU_HO: f64 = 0.12;
+/// Trong viền còn thấy quá chừng này phần vạch kẻ thì đó là tờ giấy (đo trên ảnh thật: giấy 0,78, các vật dưới 0,15). Phải có đủ đoạn kẻ mới xét
+const CON_VACH: f64 = 0.35;
+const DU_VACH: usize = 12;
 /// Hai lần tìm vật mới cách nhau ít nhất chừng này giây khi còn có thứ đang động
-const NHIP_TIM: f64 = 0.3;
+const NHIP_TIM: f64 = 0.6;
+/// Vật rời chỗ mà chưa thấy lại thì còn nhớ nó chừng này giây, để lúc hiện ra thì nhận đúng số
+const NHO_VANG: f64 = 30.0;
+/// Giấy trên ảnh dời chỗ đã đo quá chừng này pixel thì mẫu và ảnh giấy trống hôm đó không còn đúng: dựng lại cho chỗ mới
+const XA: f64 = 25.0;
+/// Cứ chừng này giây lại soát tờ giấy một lần: lúc cảnh yên, và lúc đang có gì động
+const NHIP_SOAT: (f64, f64) = (1.0, 0.25);
+/// Máy xem còn chừng này byte chưa nhận thì khoan gửi khung mới: gửi thêm chỉ làm hình trễ dần
+const DON_TOI_DA: i32 = 90_000;
+/// Còn thấy hơn chừng này phần vạch kẻ nằm đúng chỗ thì tờ giấy chưa đi đâu, chỉ là tối quá hay bị che nên không so được
+const CON_CHO: f64 = 0.45;
+const CON_CHO_TAY: f64 = 0.25;
+/// Hai camera gắn chung một giá: chỗ đứng suy từ camera kia lệch chỗ tự tìm được không quá chừng này ô
+const LECH_CAM: f64 = 0.6;
 
 type Da = Vec<(f64, f64)>;
 
@@ -64,7 +82,15 @@ struct Vat {
     tin: f32,
     /// Bao lồi của viền chiếu xuống mặt giấy, theo ô
     giay: Da,
-    hut: u32,
+    /// AI nhớ gì về nó, để tìm lại khi có gì động. Vừa khoanh lại từ đầu thì phải ghi nhớ lại, theo đúng khung hình đã khoanh (can_nho)
+    nho: Option<Arc<edgetam::TriNho>>,
+    can_nho: Option<Arc<AnhYuv>>,
+    /// Rời chỗ cũ từ lúc nào mà chưa thấy lại
+    vang: Option<f64>,
+    /// Lần gần nhất AI thấy rõ thì bộ bám đang ở đâu: lỡ bám nhầm lúc vật bị che thì quay về đây
+    neo: The,
+    /// Đã được khoanh riêng lúc cả bàn đứng yên: chắc chắn là một vật, không phải một mẩu của vật khác
+    chac: bool,
     /// Thấy lần đầu lúc nào
     sinh: f64,
     /// Lúc khoanh chỉ khác giấy mờ mờ
@@ -75,14 +101,20 @@ struct Vat {
 
 #[derive(Default)]
 struct Mat {
-    /// Không tìm ra tờ giấy lúc mở máy; khác `loi` là lỗi của camera, khung hình sau xoá đi
+    /// Chưa thấy hay đã mất dấu tờ giấy; khác `loi` là lỗi của camera, khung hình sau xoá đi
     loi_giay: Option<String>,
+    /// Camera đang đứng đâu so với tờ giấy, theo lần soát gần nhất
+    tt: Option<TuThe>,
+    /// Camera kia vừa thấy tờ giấy đổi chỗ: phải soát lại đã, dù ở đây chưa thấy gì đổi
+    nghi: bool,
     /// Những chỗ đã đổi mà chưa tìm vật mới ở đó: chỗ nào yên thì tìm chỗ đó
     cho: Vec<bool>,
     /// Từng ô 16 pixel đổi lần cuối lúc nào
     dong_o: Vec<f64>,
+    /// Những ô có tay hay kẹp đang thò vào, kể cả vật nó đang chạm
+    tay: Vec<bool>,
     /// Ảnh nhỏ của khung mới nhất, cho bộ bám
-    q: Arc<Vec<u8>>,
+    q: Arc<Nho>,
     /// Từ ảnh xuống mặt giấy
     hi: Option<M3>,
     /// Từ lúc chụp tới lúc viền đã dời theo khung đó (ms)
@@ -98,6 +130,8 @@ struct Mat {
     /// Các ô lúc khoanh lần trước
     moc: Option<Vec<f32>>,
     vat: Vec<Vat>,
+    /// Vật đã rời chỗ mà chưa thấy lại: không hiện, nhưng AI vẫn tìm
+    vang: Vec<Vat>,
     ms: f64,
     lan: u32,
     /// Lúc chụp khung mới nhất
@@ -110,8 +144,6 @@ struct Mat {
 
 /// Màu khác nhau quá chừng này thì không phải cùng một vật (tay người cách các vật khoảng 30, hai camera nhìn cùng vật lệch dưới 10)
 const KHAC_MAU: f32 = 16.0;
-/// V trên chừng này là màu da: lúc còn động thì chưa nhận là vật mới, đợi yên hẳn rồi xét
-const MAU_DA: f32 = 142.0;
 
 fn mau(a: &AnhYuv, v: &Da) -> [f32; 3] {
     let (mut t, mut n) = ([0f32; 3], 0.0);
@@ -127,24 +159,28 @@ fn mau(a: &AnhYuv, v: &Da) -> [f32; 3] {
 }
 
 impl Mat {
+    /// Đang biết chắc tờ giấy nằm đâu, nên toạ độ từ camera này dùng được.
+    fn tin(&self) -> bool {
+        self.loi_giay.is_none() && !self.nghi && self.tt.is_some()
+    }
+
     /// Dời viền của các vật theo khung hình mới.
-    fn bam_theo(&mut self, q: &[u8]) -> bool {
+    fn bam_theo(&mut self, q: &Nho) -> bool {
         let Some(hi) = self.hi else { return false };
-        let mut doi = false;
-        for v in &mut self.vat {
-            if v.bam.theo(q) {
+        self.vat.par_iter_mut().map(|v| {
+            let doi = v.bam.theo(q);
+            if doi {
                 v.dat(&hi);
-                doi = true;
             }
-        }
-        doi
+            doi
+        }).reduce(|| false, |a, b| a | b)
     }
 }
 
 impl Vat {
-    fn moi(goc: Da, tin: f32, q: &[u8], a: &AnhYuv) -> Vat {
+    fn moi(goc: Da, tin: f32, q: &Nho, a: &Arc<AnhYuv>, hi: &M3) -> Vat {
         static MA: AtomicU64 = AtomicU64::new(1);
-        Vat { ma: MA.fetch_add(1, Ordering::Relaxed), so: 0, v: goc.clone(), bam: Bam::moi(&goc, q), mau: mau(a, &goc), goc, tin, giay: vec![], hut: 0, sinh: cam::bay_gio(), mo: false }
+        Vat { ma: MA.fetch_add(1, Ordering::Relaxed), so: 0, v: goc.clone(), bam: Bam::moi(&goc, q, hi), mau: mau(a, &goc), goc, tin, giay: vec![], nho: None, can_nho: Some(a.clone()), vang: None, neo: The::default(), chac: false, sinh: cam::bay_gio(), mo: false }
     }
 
     fn dat(&mut self, hi: &M3) {
@@ -156,6 +192,8 @@ impl Vat {
 struct Cam {
     g: CamGiay,
     m: Mutex<Mat>,
+    /// Khung đã nén gần nhất cho trang web, mọi người xem dùng chung
+    nen: Mutex<(u64, Arc<Vec<u8>>, nen::BoNen)>,
 }
 
 struct Chung {
@@ -164,6 +202,20 @@ struct Chung {
     cam: Vec<Cam>,
     ds: Mutex<Vec<Value>>,
     nho: Mutex<So>,
+    /// Chỗ đứng của từng camera, lần gần nhất mà cả hai cùng thấy rõ tờ giấy
+    cap: Mutex<Option<Vec<TuThe>>>,
+    /// Tìm giấy trên cả khung hình mất một hai giây: làm ở mấy luồng riêng để hình khỏi khựng
+    tho: rayon::ThreadPool,
+    /// Luồng riêng cho hình từ camera, được ưu tiên hơn AI: AI bận tới đâu thì hình vẫn đều
+    hinh: rayon::ThreadPool,
+}
+
+/// Luồng này nhường CPU cho các luồng khác.
+fn nhuong(bac: i32) {
+    // SAFETY: chỉ hạ mức ưu tiên của chính luồng đang gọi
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, 0, bac);
+    }
 }
 
 fn cac_o(a: &AnhYuv) -> Vec<f32> {
@@ -178,12 +230,77 @@ fn cac_o(a: &AnhYuv) -> Vec<f32> {
 fn o_doi(a: &[f32], b: &[f32], trong: &[bool]) -> Vec<usize> {
     let (bw, bh) = (RONG / O, CAO / O);
     let t: Vec<f32> = a.iter().zip(b).map(|(a, b)| a / b.max(1.0)).collect();
-    (0..bw * bh).filter(|&k| trong[k]).filter(|&k| {
+    // trung vị quanh một ô nằm giữa số nhỏ nhất và lớn nhất ở đó: ô nào không lệch hẳn cả hai số ấy thì khỏi tính trung vị
+    let cuc = |ngoai: f32, f: fn(f32, f32) -> f32| {
+        let t: Vec<f32> = t.iter().zip(trong).map(|(t, c)| if *c { *t } else { ngoai }).collect();
+        let ngang: Vec<f32> = (0..bw * bh).map(|k| {
+            let (x, d) = (k % bw, k / bw * bw);
+            t[d + x.saturating_sub(3)..d + (x + 4).min(bw)].iter().copied().fold(ngoai, f)
+        }).collect();
+        (0..bw * bh).map(|k| {
+            let (x, y) = (k % bw, k / bw);
+            (y.saturating_sub(3)..(y + 4).min(bh)).fold(ngoai, |m, j| f(m, ngang[j * bw + x]))
+        }).collect::<Vec<f32>>()
+    };
+    let (nho, lon) = (cuc(f32::MAX, f32::min), cuc(f32::MIN, f32::max));
+    (0..bw * bh).filter(|&k| trong[k] && (t[k] - nho[k] > DOI || lon[k] - t[k] > DOI)).filter(|&k| {
         let (x, y) = (k % bw, k / bw);
         let mut q: Vec<f32> = (y.saturating_sub(3)..(y + 4).min(bh)).flat_map(|j| (x.saturating_sub(3)..(x + 4).min(bw)).map(move |i| j * bw + i)).filter(|&k| trong[k]).map(|k| t[k]).collect();
         let g = q.len() / 2;
         (t[k] - *q.select_nth_unstable_by(g, f32::total_cmp).1).abs() > DOI
     }).collect()
+}
+
+/// Cảnh lúc không có gì thò vào, theo từng ô (Y, U, V). Tay hay kẹp là thứ khác cảnh đó và nối liền từ ngoài tờ giấy vào trong.
+#[derive(Default)]
+struct Nen {
+    nen: Vec<[f32; 3]>,
+    /// Giá trị và lúc đổi gần nhất
+    cu: Vec<([f32; 3], f64)>,
+}
+
+impl Nen {
+    /// Những ô có tay đang thò vào. o: độ sáng từng ô.
+    fn xem(&mut self, a: &AnhYuv, o: &[f32], trong: &[bool], luc: f64) -> Vec<bool> {
+        let (bw, bh) = (RONG / O, CAO / O);
+        let mut x: Vec<[f32; 3]> = (0..bw * bh).map(|q| {
+            let (i, j, w) = (q % bw * O / 2, q / bw * O / 2, a.w / 2);
+            let t = (0..O / 2).step_by(2).flat_map(|v| (0..O / 2).step_by(2).map(move |u| 2 * ((j + v) * w + i + u))).fold([0f32; 2], |t, k| [t[0] + a.uv[k] as f32, t[1] + a.uv[k + 1] as f32]);
+            let n = (O * O / 16) as f32;
+            [o[q], t[0] / n, t[1] / n]
+        }).collect();
+        if self.nen.is_empty() {
+            self.nen = x.clone();
+            self.cu = x.iter().map(|v| (*v, luc)).collect();
+        }
+        // camera tự chỉnh sáng khi tay thò vào: quy về cùng độ sáng
+        let mut g: Vec<f32> = x.iter().zip(&self.nen).step_by(5).map(|(a, b)| a[0] / b[0].max(1.0)).collect();
+        let k = g.len() / 2;
+        let g = g.select_nth_unstable_by(k, f32::total_cmp).1.max(0.05);
+        x.iter_mut().for_each(|v| v[0] /= g);
+        let khac: Vec<u8> = (0..bw * bh).map(|q| {
+            let (v, c, n) = (x[q], &mut self.cu[q], &mut self.nen[q]);
+            let mau = |a: &[f32; 3]| (v[1] - a[1]).abs().max((v[2] - a[2]).abs());
+            if (v[0] - c.0[0]).abs() > 3.0 || mau(&c.0) > 2.5 {
+                *c = (v, luc);
+            }
+            // nền thì đứng yên tuyệt đối, tay người luôn nhúc nhích. Trên giấy, sáng lên là giấy hiện ra lại: nhận ngay
+            if luc - c.1 > if !trong[q] { 1.0 } else if v[0] > n[0] { 0.15 } else { 20.0 } {
+                *n = v;
+            }
+            let d = (v[0] - n[0]).abs();
+            (if trong[q] { v[0] < 0.78 * n[0] } else { d > 5.0 && d > 0.09 * n[0] || mau(n) > 6.0 }) as u8
+        }).collect();
+        let (nh, vung) = danh_so(&no(&khac, bw, bh, 3, 3), bw, bh, true);
+        let ria = no(&trong.iter().map(|t| *t as u8).collect::<Vec<_>>(), bw, bh, 5, 5);
+        let mut dem = vec![(0, 0); vung.len() + 1];
+        for q in (0..bw * bh).filter(|q| khac[*q] > 0) {
+            let d = &mut dem[nh[q] as usize];
+            d.0 += (ria[q] == 0) as usize;
+            d.1 += trong[q] as usize;
+        }
+        nh.iter().map(|k| *k > 0 && dem[*k as usize].0 >= 6 && dem[*k as usize].1 > 0).collect()
+    }
 }
 
 /// Những ô mà quanh nó đã yên đủ lâu.
@@ -201,12 +318,14 @@ fn so_o(a: &[f32], b: &[f32], trong: &[bool]) -> usize {
     o_doi(a, b, trong).len()
 }
 
-/// Những ô 16 pixel nằm trên lưới. hi: từ ảnh xuống mặt giấy.
-fn tren_giay(hi: &M3, l: &Luoi) -> Vec<bool> {
-    let (bw, bh) = (RONG / O, CAO / O);
+/// Những ô 16 pixel nằm trên lưới và có hình thật. hi: từ ảnh xuống mặt giấy.
+/// Sát mép ảnh có những ô phần lớn là pixel ngoài cùng lặp lại (`lap_mep`): nhiễu của một pixel nhân lên cả ô, trông như lúc nào cũng có gì đang động.
+fn tren_giay(hi: &M3, g: &CamGiay) -> Vec<bool> {
+    let ((bw, bh), l) = ((RONG / O, CAO / O), &g.go.luoi);
     (0..bw * bh).map(|k| {
         let (x, y) = chieu(hi, (k % bw * O + O / 2) as f64, (k / bw * O + O / 2) as f64);
-        (0.0..=l.cot as f64).contains(&x) && (0.0..=l.hang as f64).contains(&y)
+        let that = |i: usize, j: usize| hop_le(&g.k, &g.d, (k % bw * O + i) as f64, (k / bw * O + j) as f64, 0.0);
+        (0.0..=l.cot as f64).contains(&x) && (0.0..=l.hang as f64).contains(&y) && that(0, 0) && that(O - 1, 0) && that(0, O - 1) && that(O - 1, O - 1)
     }).collect()
 }
 
@@ -214,36 +333,330 @@ fn tep_vi_tri(c: &Chung, so: impl std::fmt::Display) -> PathBuf {
     c.ghi.join(format!("vien_giay_cam{so}.json"))
 }
 
-/// Tờ giấy đang ở đâu: tìm từ vị trí gần nhất trước, rồi mới từ lúc đo camera. Vật lớn che quá nửa giấy vẫn nhận, miễn là các mảng còn thấy khớp đúng chỗ.
-fn tim_giay(c: &Chung, g: &CamGiay, a: &AnhYuv) -> KetBam {
-    let l = LopSang::cua(a, 0, 0);
-    let cu = std::fs::read_to_string(tep_vi_tri(c, &g.so)).ok().and_then(|t| serde_json::from_str::<Vec<f64>>(&t).ok()).filter(|v| v.len() == 12);
-    let cu = cu.map(|v| TuThe { k: g.tt.k, r: std::array::from_fn(|i| v[i]), t: std::array::from_fn(|i| v[9 + i]) });
-    let mut kq = KetBam::Truot;
-    for t in cu.iter().chain([&g.tt]) {
-        for lan in 0..2 {
-            kq = if lan == 0 { g.bam(&l, t, |_, _| true) } else { g.tim(&l, t, |_, _| true) };
-            if matches!(kq, KetBam::Duoc(b) if b.sai < 0.6 && b.khop >= 30) {
-                return kq;
-            }
-        }
-    }
-    kq
+/// Tờ giấy đang nằm một chỗ, và những thứ tính sẵn cho chỗ đó.
+struct Giay {
+    tt: TuThe,
+    /// Từ ảnh xuống mặt giấy
+    hi: M3,
+    soi: SoiLuoi,
+    trong: Vec<bool>,
+    /// Mẫu để bám và chỗ đứng lúc cắt mẫu. None: vẫn gần chỗ đã đo, dùng mẫu gốc
+    mau: Option<(BoMau, TuThe)>,
+    /// Mẫu mới chỉ có ở những chỗ đang thấy lúc tìm ra giấy: lúc rảnh thì thêm cho đủ
+    thieu: bool,
+    /// Ảnh giấy trống cho chỗ này, chỉ dựng khi sắp khoanh
+    canh: Option<(Canh, TuThe)>,
 }
 
+impl Giay {
+    fn moi(g: &CamGiay, tt: TuThe, mau: Option<BoMau>) -> Giay {
+        let mut t = Giay { tt, hi: g.tt.k, soi: g.soi_luoi(&tt), trong: vec![], thieu: mau.is_some(), mau: mau.map(|m| (m, tt)), canh: None };
+        t.dat(g, tt);
+        t
+    }
+
+    /// Giấy đang nằm ở `tt`.
+    fn dat(&mut self, g: &CamGiay, tt: TuThe) {
+        self.tt = tt;
+        self.hi = nghich_dao(&g.luoi(&tt, 0, 0).h);
+        self.soi = g.soi_luoi(&tt);
+        self.trong = tren_giay(&self.hi, g);
+        // nhìn từ chỗ khác hẳn thì mẫu cũ không còn giống: cắt lại
+        if g.doi(&self.mau.as_ref().map_or(g.tt, |m| m.1), &tt) > XA {
+            (self.mau, self.thieu) = (Some((g.mau_tu(&tt), tt)), false);
+        }
+    }
+
+    /// Thêm mẫu ở những chỗ lúc tìm ra giấy còn bị vật che.
+    fn them_mau(&mut self, g: &CamGiay) {
+        if let Some((m, t)) = self.mau.as_mut().filter(|_| self.thieu) {
+            m.them(g.mau_tu(t));
+        }
+        self.thieu = false;
+    }
+
+    fn mau<'a>(&'a self, g: &'a CamGiay) -> &'a BoMau {
+        self.mau.as_ref().map_or(&g.mau, |m| &m.0)
+    }
+
+    /// Ảnh giấy trống phải đúng với chỗ này. a: khung hình đang thấy tờ giấy ở đó.
+    fn dung_canh(&mut self, g: &CamGiay, a: &AnhYuv) {
+        if self.canh.as_ref().is_some_and(|c| g.doi(&c.1, &self.tt) < 1.0) {
+            return;
+        }
+        // thấy quá ít giấy để biết ánh sáng thì đành dùng nguyên ảnh chụp hôm hiệu chuẩn
+        self.canh = Some((g.canh_moi(&self.tt, &self.soi, a).unwrap_or_else(|| g.canh(&self.tt)), self.tt));
+    }
+
+    /// Bao nhiêu phần vạch kẻ còn thấy đúng chỗ, không kể chỗ các vật đã biết đang nằm và chỗ có tay (từng ô).
+    fn con_cho(&self, a: &AnhYuv, vat: &[Vat], tay: &[bool]) -> f64 {
+        let (bw, bh) = (RONG / O, CAO / O);
+        let mut che = tay.to_vec();
+        che.resize(bw * bh, false);
+        for v in vat {
+            to_da_giac(&[v.v.iter().map(|p| (p.0 / O as f64, p.1 / O as f64)).collect()], bw, bh, 0, 0, |j, x0, x1| che[j * bw + x0..j * bw + x1].fill(true));
+        }
+        let (con, doan) = con_vach(&self.soi.soi(a), |x, y| !che[(y as usize / O).min(bh - 1) * bw + (x as usize / O).min(bw - 1)]);
+        // tay che gần hết thì chẳng biết được gì: coi như giấy chưa đi đâu
+        if doan < DU_VACH { 1.0 } else { con }
+    }
+}
+
+/// Kết quả soát tờ giấy.
+enum Soat {
+    /// Vẫn ở đó (có xê dịch chút ít thì đã chỉnh)
+    Yen,
+    /// Vừa tìm ra ở chỗ khác: phải khoanh lại từ đầu
+    Moi,
+    /// Cảnh còn động nên chưa kết luận
+    Doi,
+    Mat,
+}
+
+/// Camera thứ `thu` phải đang đứng đâu, suy từ camera kia: theo lần gần nhất cả hai cùng thấy giấy, rồi theo hôm hiệu chuẩn.
+fn doan_tu_kia(c: &Chung, thu: usize) -> Vec<TuThe> {
+    let Some(kia) = (0..c.cam.len()).find(|i| *i != thu) else { return vec![] };
+    let t = {
+        let m = c.cam[kia].m.lock().unwrap();
+        m.tt.filter(|_| m.loi_giay.is_none())
+    };
+    let Some(t) = t else { return vec![] };
+    let cap = c.cap.lock().unwrap().clone();
+    cap.into_iter().chain([c.cam.iter().map(|c| c.g.tt).collect()]).map(|p| {
+        // từ camera kia sang camera này
+        let r = nhan(&p[thu].r, &chuyen_vi(&p[kia].r));
+        let d = nhan_v(&r, &std::array::from_fn(|i| t.t[i] - p[kia].t[i]));
+        TuThe { k: p[thu].k, r: nhan(&r, &t.r), t: std::array::from_fn(|i| d[i] + p[thu].t[i]) }
+    }).collect()
+}
+
+/// Tờ giấy còn ở chỗ cũ không? Không thì tìm lại: quanh chỗ cũ, chỗ đã đo, chỗ camera kia chỉ, rồi cả khung hình. yen: cảnh đang yên.
+fn soat_giay(c: &Chung, thu: usize, giay: &mut Option<Giay>, a: &AnhYuv, yen: bool) -> Soat {
+    let cam = &c.cam[thu];
+    let g = &cam.g;
+    let l = LopSang::cua(a, 0, 0);
+    let ro = |_: f64, _: f64| true;
+    let duoc = |k: KetBam| match k {
+        KetBam::Duoc(b) if b.sai < 0.6 && b.khop >= 30 => Some(b),
+        _ => None,
+    };
+    if let Some(t) = giay.as_mut() {
+        if t.mau(g).con_dung(&l, &t.tt) {
+            thay_giay(c, thu, t, false);
+            return Soat::Yen;
+        }
+        if let Some(b) = duoc(t.mau(g).bam(&l, &t.tt, ro)) {
+            if b.doi > 1.0 {
+                t.dat(g, b.tt);
+                nho_giay(c, g, &b.tt);
+            }
+            thay_giay(c, thu, t, false);
+            return Soat::Yen;
+        }
+    }
+    let (vat, tay) = {
+        let m = cam.m.lock().unwrap();
+        (m.vat.clone(), m.tay.clone())
+    };
+    let con = giay.as_ref().map_or(0.0, |t| t.con_cho(a, &vat, &tay));
+    // bóng tay làm mờ thêm nhiều vạch quanh đó
+    let can = if tay.iter().any(|t| *t) { CON_CHO_TAY } else { CON_CHO };
+    if giay.is_some() {
+        if con >= can && (!yen || can < CON_CHO) {
+            return Soat::Doi;
+        }
+        // vạch kẻ không còn đúng chỗ thì toạ độ cũ hết tin được: báo ngay, tìm sau
+        let mut m = cam.m.lock().unwrap();
+        if con < can && m.loi_giay.is_none() {
+            println!("Cam {}: tờ giấy không còn ở chỗ cũ (còn thấy {:.0}% vạch kẻ đúng chỗ), tìm lại", g.so, con * 100.0);
+            m.loi_giay = Some("Tờ giấy vừa dời chỗ, đang tìm lại".into());
+            drop(m);
+            tinh_ds(c);
+        }
+    }
+    let t0 = cam::bay_gio();
+    let gan = |t: &TuThe, mau: &BoMau| duoc(mau.bam(&l, t, ro)).or_else(|| duoc(mau.tim(&l, t, ro)));
+    let cu = match giay.as_ref() {
+        Some(t) => gan(&t.tt, t.mau(g)),
+        None => doc_giay(c, g).and_then(|t| gan(&t, &g.mau_tu(&t))),
+    };
+    let thay = cu.or_else(|| gan(&g.tt, &g.mau)).or_else(|| doan_tu_kia(c, thu).iter().find_map(|t| gan(t, &g.mau_tu(t))));
+    let moi = match thay {
+        Some(b) => Some((b.tt, None, format!("khớp {}/{} mảng, sai {:.2} pixel", b.khop, b.xet, b.sai))),
+        None => {
+            let ban = giay.as_ref().map_or(g.tt, |t| t.tt);
+            c.tho.install(|| g.tim_xa(a, &ban)).map(|r| (r.bam.tt, Some(r.mau), format!("dò cả khung hình, {} giao điểm, sai {:.2} pixel", r.diem, r.bam.sai)))
+        }
+    };
+    if let Some((tt, mau, vi)) = moi {
+        let t = Giay::moi(g, tt, mau);
+        println!("Cam {}: thấy giấy ({vi}), dời {:.0} pixel so với lúc đo, tìm mất {:.0} ms", g.so, g.doi(&g.tt, &tt), (cam::bay_gio() - t0) * 1e3);
+        nho_giay(c, g, &tt);
+        thay_giay(c, thu, &t, true);
+        *giay = Some(t);
+        return Soat::Moi;
+    }
+    if con >= can {
+        if let Some(t) = giay.as_ref() {
+            println!("Cam {}: không so được mảng nào nhưng vạch kẻ còn đúng chỗ ({:.0}%), giữ nguyên", g.so, con * 100.0);
+            thay_giay(c, thu, t, false);
+            return Soat::Yen;
+        }
+    }
+    let mut m = cam.m.lock().unwrap();
+    if m.loi_giay.is_none() {
+        println!("Cam {}: chưa thấy tờ giấy", g.so);
+    }
+    m.loi_giay = Some(if giay.is_none() { "Chưa thấy tờ giấy, đang tìm" } else { "Mất dấu tờ giấy, đang tìm lại" }.into());
+    (m.moc, m.tt, m.cho, m.ban) = (None, None, vec![], vec![]);
+    m.vat.clear();
+    m.vang.clear();
+    drop(m);
+    tinh_ds(c);
+    Soat::Mat
+}
+
+/// Ghi nhận tờ giấy đang ở đâu so với camera `thu`. moi: vừa tìm ra ở chỗ khác.
+fn thay_giay(c: &Chung, thu: usize, t: &Giay, moi: bool) {
+    {
+        let mut m = c.cam[thu].m.lock().unwrap();
+        (m.tt, m.loi_giay, m.nghi) = (Some(t.tt), None, false);
+        if m.hi != Some(t.hi) {
+            m.hi = Some(t.hi);
+            m.vat.iter_mut().for_each(|v| v.dat(&t.hi));
+        }
+        if moi {
+            // cả tờ giấy phải khoanh lại
+            (m.moc, m.cho, m.ban) = (None, vec![], vec![]);
+        }
+    }
+    let Some(kia) = (0..c.cam.len()).find(|i| *i != thu) else { return };
+    // hai camera gắn chung một giá, nên hai chỗ đứng phải ăn khớp nhau. Không thì camera kia đang nhớ chỗ cũ của tờ giấy
+    let khop = doan_tu_kia(c, thu).iter().any(|d| {
+        let (a, b) = (d.tam(), t.tt.tam());
+        (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() < LECH_CAM
+    });
+    let mut m = c.cam[kia].m.lock().unwrap();
+    match m.tt.filter(|_| m.loi_giay.is_none()) {
+        Some(k) if khop || !moi && !m.nghi => {
+            let mut p = vec![t.tt; c.cam.len()];
+            p[kia] = k;
+            drop(m);
+            *c.cap.lock().unwrap() = Some(p);
+        }
+        Some(_) => m.nghi = true,
+        None => {}
+    }
+}
+
+/// Chỗ của tờ giấy ghi lại từ lần chạy trước.
+fn doc_giay(c: &Chung, g: &CamGiay) -> Option<TuThe> {
+    let v: Vec<f64> = serde_json::from_str(&std::fs::read_to_string(tep_vi_tri(c, g.so)).ok()?).ok()?;
+    (v.len() == 12).then(|| TuThe { k: g.tt.k, r: std::array::from_fn(|i| v[i]), t: std::array::from_fn(|i| v[9 + i]) })
+}
+
+/// Ghi ở luồng riêng: ổ đĩa có lúc đứng cả nửa phút, không để việc tìm giấy phải chờ.
 fn nho_giay(c: &Chung, g: &CamGiay, t: &TuThe) {
     let v: Vec<f64> = t.r.iter().chain(&t.t).copied().collect();
-    if let Err(e) = std::fs::write(tep_vi_tri(c, &g.so), json!(v).to_string()) {
+    let tep = tep_vi_tri(c, g.so);
+    std::thread::spawn(move || if let Err(e) = std::fs::write(tep, json!(v).to_string()) {
         eprintln!("Không ghi được vị trí giấy: {e}");
+    });
+}
+
+/// Phòng tối thì mỗi khung nhiễu rất nặng: gộp các khung liền nhau cho sạch. Đủ sáng thì để nguyên hình.
+#[derive(Default)]
+struct Loc {
+    /// Lớp sáng của khung trước, lúc đủ sáng
+    truoc: Vec<u8>,
+    /// Lúc tối: các khung đã gộp. Trống: đang đủ sáng
+    y: Vec<f32>,
+    uv: Vec<f32>,
+    /// Mỗi ô 16 pixel đã gộp mấy khung
+    n: Vec<f32>,
+    nhieu: f32,
+}
+
+impl Loc {
+    const NHIEU: f32 = 8.0;
+    const DAI: f32 = 20.0;
+    /// Trung bình cả ô đổi quá chừng này là có thứ gì động thật (nhiễu của ô: 99% dưới 12)
+    const DONG: f32 = 18.0;
+
+    fn loc(&mut self, a: &mut AnhYuv) {
+        use rayon::prelude::*;
+        let (w, bw, bh) = (a.w, a.w / O, a.h / O);
+        if self.truoc.len() != a.y.len() {
+            self.truoc = a.y.clone();
+            return;
+        }
+        let (mut t, mut m) = (0f32, 0f32);
+        for k in (0..a.y.len()).step_by(97) {
+            t += (a.y[k] as f32 - self.y.get(k).copied().unwrap_or(self.truoc[k] as f32)).abs();
+            m += 1.0;
+        }
+        self.nhieu += 0.1 * (t / m - self.nhieu);
+        let toi = self.nhieu > Self::NHIEU;
+        if !toi {
+            // đủ sáng thì để nguyên hình: chỉ nhớ khung này để còn đo nhiễu
+            self.truoc.copy_from_slice(&a.y);
+            self.y.clear();
+            return;
+        }
+        if self.y.is_empty() {
+            self.y = self.truoc.iter().map(|v| *v as f32).collect();
+            self.uv = a.uv.iter().map(|v| *v as f32).collect();
+            self.n = vec![1.0; bw * bh];
+        }
+        let moi = cac_o(a);
+        let cu: Vec<f32> = (0..bw * bh).into_par_iter().map(|k| {
+            let (x, y) = (k % bw * O, k / bw * O);
+            (0..O).step_by(2).map(|j| (0..O).step_by(2).map(|i| self.y[(y + j) * w + x + i]).sum::<f32>()).sum::<f32>() / 64.0
+        }).collect();
+        let e: Vec<f32> = moi.iter().zip(&cu).map(|(a, b)| a - b).collect();
+        // nhiễu thì mỗi ô một kiểu, vật động thì cả đám ô cùng đổi
+        let dong: Vec<bool> = (0..bw * bh).map(|k| {
+            let (x, y) = (k % bw, k / bw);
+            let (mut t, mut n) = (0f32, 0f32);
+            for j in y.saturating_sub(1)..(y + 2).min(bh) {
+                for i in x.saturating_sub(1)..(x + 2).min(bw) {
+                    t += e[j * bw + i];
+                    n += 1.0;
+                }
+            }
+            (t / n).abs() > 0.6 * Self::DONG || e[k].abs() > 2.0 * Self::DONG
+        }).collect();
+        for k in 0..bw * bh {
+            let (x, y) = (k % bw, k / bw);
+            let d = (y.saturating_sub(1)..(y + 2).min(bh)).any(|j| dong[j * bw + x.saturating_sub(1)..j * bw + (x + 2).min(bw)].iter().any(|v| *v));
+            self.n[k] = if d || !toi { 1.0 } else { (self.n[k] + 1.0).min(Self::DAI) };
+        }
+        let n = &self.n;
+        let gop = |t: &mut [f32], a: &mut [u8], cao: usize| t.par_chunks_mut(w).zip(a.par_chunks_mut(w)).enumerate().for_each(|(j, (t, a))| {
+            let h = &n[(j / cao).min(bh - 1) * bw..][..bw];
+            for (b, (t, a)) in t.chunks_mut(O).zip(a.chunks_mut(O)).enumerate() {
+                let f = 1.0 / h[b.min(bw - 1)];
+                for (t, a) in t.iter_mut().zip(a) {
+                    *t += f * (*a as f32 - *t);
+                    *a = (*t + 0.5) as u8;
+                }
+            }
+        });
+        gop(&mut self.y, &mut a.y, O);
+        gop(&mut self.uv, &mut a.uv, O / 2);
     }
 }
 
 fn luong_cam(ch: &Chung, c: &Cam) {
-    let mut n = cam::CamCsi::moi(c.g.so, 30);
-    let khu = KhuMeo::moi(&c.g.k, &c.g.d, 0, 0, RONG, CAO).lap_mep();
+    let mut n = cam::CamCsi::nhanh(c.g.so);
+    let khu = KhuMeo::moi(&c.g.k, &c.g.d, 0, 0, RONG, CAO).cat(cam::NHANH);
+    let mut loc = Loc::default();
+    let mut nen = Nen::default();
+    // ảnh nào không ai còn giữ thì dùng lại, khỏi xin bộ nhớ cho từng khung
+    let mut kho: Vec<Arc<AnhYuv>> = vec![];
     let (bw, bh) = (RONG / O, CAO / O);
     let mut hi = nghich_dao(&c.g.tt.h_tai(0.0));
-    let mut trong = tren_giay(&hi, &c.g.go.luoi);
+    let mut trong = tren_giay(&hi, &c.g);
     while !DUNG.load(Ordering::Relaxed) {
         let r = (|| -> Result<(), String> {
             n.mo()?;
@@ -253,24 +666,26 @@ fn luong_cam(ch: &Chung, c: &Cam) {
                 n.lay(&mut |y: Lop, uv: Lop, l| {
                     luc = l;
                     if l >= ke {
-                        let mut r = AnhYuv::default();
+                        let mut r = kho.iter().position(|a| Arc::strong_count(a) == 1).and_then(|i| Arc::try_unwrap(kho.swap_remove(i)).ok()).unwrap_or_default();
                         khu.ca(y, uv, &mut r);
                         a = Some(r);
                     }
                 })?;
-                let Some(a) = a else { continue };
-                ke = luc + 1.0 / 30.0 - 0.01;
+                let Some(mut a) = a else { continue };
+                loc.loc(&mut a);
+                ke = luc + 1.0 / 60.0 - 0.005;
                 if bo > 0 {
                     bo -= 1;
                     continue;
                 }
                 let o = cac_o(&a);
-                let q = Arc::new(thu_nho(&a.y, a.w));
+                let q = Arc::new(Nho::moi(&a));
                 let mut m = c.m.lock().unwrap();
                 if let Some(h) = m.hi.filter(|h| *h != hi) {
                     hi = h;
-                    trong = tren_giay(&hi, &c.g.go.luoi);
+                    trong = tren_giay(&hi, &c.g);
                 }
+                m.tay = nen.xem(&a, &o, &trong, luc);
                 let doi = m.bam_theo(&q);
                 let d = if cu.is_empty() { vec![] } else { o_doi(&o, &cu, &trong) };
                 if cu.is_empty() || d.len() > 1 {
@@ -285,7 +700,11 @@ fn luong_cam(ch: &Chung, c: &Cam) {
                 }
                 truoc = luc;
                 m.luc = luc;
-                (m.anh, m.o, m.loi) = (Some(Arc::new(a)), o, None);
+                let a = Arc::new(a);
+                if kho.len() < 8 {
+                    kho.push(a.clone());
+                }
+                (m.anh, m.o, m.loi) = (Some(a), o, None);
                 m.stt += 1;
                 m.q = q;
                 if doi {
@@ -332,7 +751,7 @@ fn manh(t: &TraLoi, (x, y): (f64, f64)) -> Option<(Vec<bool>, usize)> {
 
 /// giu: viền của những vật không đổi, khỏi hỏi. xet: chỗ này của ảnh có cần xem lại không.
 /// nhanh: vật đang động, chỉ hỏi vài lượt và không nhìn gần lại.
-fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: &[bool], nhanh: bool, thoi: impl Fn() -> bool) -> Result<Option<(Vec<(Da, f32, bool)>, Vec<(f64, f64)>)>, String> {
+fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, luoi_giay: &SoiLuoi, san: &[Da], can: &[bool], nhanh: bool, thoi: impl Fn() -> bool) -> Result<Option<(Vec<(Da, f32, bool)>, Vec<(f64, f64)>)>, String> {
     let bw = RONG / O;
     let xet = |x: f64, y: f64| can[(y as usize / O).min(CAO / O - 1) * bw + (x as usize / O).min(bw - 1)];
     let t_dau = cam::bay_gio();
@@ -364,7 +783,8 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
     };
     let mut giu_may = k.lock().unwrap();
     let may: &mut khoanh::Khoanh = &mut giu_may;
-    let (nhin, diem) = rayon::join(|| may.hoi(a, &o_nhin[0], &[]), || gop(&SoGiay::moi(a, &c.chuan), &them));
+    let vach = luoi_giay.soi(a);
+    let (nhin, diem) = rayon::join(|| may.hoi(a, &o_nhin[0], &[]), || gop(&SoGiay::theo(a, &c.chuan, &luoi_giay.cho_giay(&vach)), &them));
     nhin?;
     let mut giu_may = Some(giu_may);
     let (kw, kh_) = (kh.x1 - kh.x0, kh.y1 - kh.y0);
@@ -400,7 +820,7 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
         to_da_giac(&[v], lw, lh, 0, 0, |j, a, b| co_san[j * lw + a..j * lw + b].fill(true));
     }
     hoi.retain(|p| !co_san[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]);
-    let (mut t_hoi, mut so_luot) = (0.0, 0usize);
+    let (mut t_hoi, mut t_xet, mut t_gan, mut so_luot) = (0.0, 0.0, 0.0, 0usize);
     let t_so = cam::bay_gio();
     for (io, o) in o_nhin.iter().enumerate() {
         let trong_o = |p: &(f32, f64, f64)| p.1 >= o.x0 && p.1 < o.x0 + o.canh && p.2 >= o.y0 && p.2 < o.y0 + o.canh;
@@ -410,6 +830,10 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
         bo(&mut con, &ds);
         con.retain(|p| p.0 > -5.0 || !nen.iter().any(|d| d.b[(p.2 as usize / BUOC).min(lh - 1) * lw + (p.1 as usize / BUOC).min(lw - 1)]));
         let mut dau = io > 0;
+        // cột, hàng nào của lưới chung rơi vào cột, hàng nào của mặt nạ ở ô nhìn này
+        let ung = |dai: usize, dau: f64, n: usize| -> Vec<(usize, usize)> {
+            (0..dai).map(|x| (x, ((x as f64 + 0.5) * BUOC as f64 - dau) / o.canh * n as f64)).filter(|t| t.1 >= 0.0 && (t.1 as usize) < n).map(|t| (t.0, t.1 as usize)).collect()
+        };
         // giữ GPU trọn một ô nhìn: camera kia mà chen vào thì phải nhìn lại từ đầu
         if con.is_empty() || nhanh && so_luot >= LUOT_NHANH {
             giu_may = None;
@@ -439,8 +863,12 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
             dau = false;
             t_hoi += cam::bay_gio() - t0;
             so_luot += 1;
-            let cut: Vec<AtomicBool> = lay.iter().map(|_| AtomicBool::new(false)).collect();
-            let moi: Vec<(bool, Khoanh1)> = r.into_par_iter().enumerate().filter(|t| t.1.tin > 0.7).filter_map(|(i, t)| {
+            let canh_mat = r.first().map_or(0, |t| t.canh);
+            let (cot_o, hang_o) = (ung(lw, o.x0, canh_mat), ung(lh, o.y0, canh_mat));
+            let mut cut = vec![false; lay.len()];
+            let t1 = cam::bay_gio();
+            // làm ngay trên luồng này: chia ra thì phải chờ nhóm luồng chung đang bận bám 60 hình/giây, có lúc hơn 100 ms
+            let moi: Vec<(bool, Khoanh1)> = r.into_iter().enumerate().filter(|t| t.1.tin > 0.7).filter_map(|(i, t)| {
                 let p = lay[i / 4];
                 let (m, _) = manh(&t, (p.1, p.2))?;
                 // khoanh chắc thì nới hay siết ngưỡng cũng ra gần như vậy
@@ -450,17 +878,20 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
                 let cot = |x: usize| (0..n).filter(|j| m[j * n + x]).count();
                 let hang = |y: usize| (0..n).filter(|i| m[y * n + i]).count();
                 if o.x0 > 1.0 && cot(0) > 1 || o.x0 + o.canh < w - 1.0 && cot(n - 1) > 1 || o.y0 > 1.0 && hang(0) > 1 || o.y0 + o.canh < h - 1.0 && hang(n - 1) > 1 {
-                    cut[i / 4].store(true, Ordering::Relaxed);
+                    cut[i / 4] = true;
                     return None;
                 }
-                let b: Vec<bool> = (0..lw * lh).map(|q| {
-                    let (x, y) = (((q % lw) as f64 + 0.5) * BUOC as f64, ((q / lw) as f64 + 0.5) * BUOC as f64);
-                    let (i, j) = ((x - o.x0) / o.canh * n as f64, (y - o.y0) / o.canh * n as f64);
-                    i >= 0.0 && j >= 0.0 && (i as usize) < n && (j as usize) < n && m[j as usize * n + i as usize]
-                }).collect();
-                let (mut to, mut tren, mut khac, mut dam) = (0usize, 0usize, 0usize, 0usize);
-                for q in (0..lw * lh).filter(|q| b[*q]) {
-                    to += 1;
+                // các điểm của lưới chung nằm trong khoanh, từ trên xuống, trái sang phải
+                let mut b = vec![false; lw * lh];
+                let mut trong: Vec<usize> = vec![];
+                for (y, j) in &hang_o {
+                    let d = &m[j * n..][..n];
+                    trong.extend(cot_o.iter().filter(|c| d[c.1]).map(|c| y * lw + c.0));
+                }
+                trong.iter().for_each(|q| b[*q] = true);
+                let to = trong.len();
+                let (mut tren, mut khac, mut dam) = (0usize, 0usize, 0usize);
+                for q in &trong {
                     if let Some(d) = tai(((q % lw) as f64 + 0.5) * BUOC as f64, ((q / lw) as f64 + 0.5) * BUOC as f64) {
                         tren += 1;
                         khac += (d > CON_NGO) as usize;
@@ -472,15 +903,18 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
                     return None;
                 }
                 // vật đứng trên lưới khi phần thấp nhất của nó trên ảnh (chân vật) nằm trên lưới. Thân vật cao có ló ra ngoài giấy thì vẫn giữ
-                let day: Vec<usize> = (0..lw * lh).rev().filter(|q| b[*q]).take((to / 8).max(6)).collect();
+                let day = &trong[to - (to / 8).max(6).min(to)..];
                 let chan = day.iter().filter(|q| {
                     let (x, y) = chieu(&hi, ((*q % lw) as f64 + 0.5) * BUOC as f64, ((*q / lw) as f64 + 0.5) * BUOC as f64);
                     (0.0..=luoi.0).contains(&x) && (0.0..=luoi.1).contains(&y)
                 }).count() * 2 > day.len();
                 // phần nằm trên giấy phải khác giấy trống, không thì đó là tờ giấy hay ô lưới
-                let la_nen = tren * 10 > to && (khac as f64) < 0.7 * tren as f64 || to * 5 > lw * lh;
+                // ảnh giấy trống có khi không còn đúng (đèn khác, camera dời), nhưng vạch kẻ còn thấy đúng chỗ thì chắc chắn là giấy
+                let (con, doan) = con_vach(&vach, |x, y| b[(y as usize / BUOC).min(lh - 1) * lw + (x as usize / BUOC).min(lw - 1)]);
+                let la_giay = doan >= DU_VACH && con > CON_VACH;
+                let la_nen = la_giay || tren * 10 > to && (khac as f64) < 0.7 * tren as f64 || to * 5 > lw * lh;
                 // tay thò vào từ ngoài: chạm mép ảnh mà phần lớn nằm ngoài giấy
-                let mep = (0..lw * lh).any(|q| b[q] && (q % lw < 2 || q % lw + 2 >= lw || q / lw < 2 || q / lw + 2 >= lh));
+                let mep = trong.iter().any(|q| q % lw < 2 || q % lw + 2 >= lw || q / lw < 2 || q / lw + 2 >= lh);
                 if (mep || nhanh) && !la_nen && tren * 10 < to * 7 {
                     return None;
                 }
@@ -489,8 +923,9 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
                 }
                 Some((la_nen, Khoanh1 { mo: dam * 10 < tren * 3, b, n: to, t: TraLoi { m: t.m.iter().zip(&m).map(|(v, b)| if *b { *v } else { -v.abs().max(0.1) }).collect(), ..t } }))
             }).collect();
+            t_xet += cam::bay_gio() - t1;
             // hỏi rồi thì ô nhìn sau khỏi hỏi lại, trừ khi vật bị cắt ở mép ô này
-            hoi.retain(|p| !lay.iter().zip(&cut).any(|(l, c)| l == p && !c.load(Ordering::Relaxed)));
+            hoi.retain(|p| !lay.iter().zip(&cut).any(|(l, c)| l == p && !*c));
             for (la_nen, k) in moi {
                 if la_nen { nen.push(k) } else { ds.push(k) }
             }
@@ -520,26 +955,31 @@ fn khoanh_het(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, c: &Canh, san: &[Da], can: 
         let cg = (1.5 * (h[2] - h[0]).max(h[3] - h[1])).max(192.0);
         let og = OCat { x0: (h[0] + h[2] - cg) / 2.0, y0: (h[1] + h[3] - cg) / 2.0, canh: cg };
         let hop: CauHoi = vec![(h[0], h[1], 2), (h[2], h[3], 3)];
+        let xem_gan = !nhanh && cg <= 0.55 * sach.o.canh;
+        let cho = |q: usize| (og.x0 + ((q % 96) as f64 + 0.5) * cg / 96.0, og.y0 + ((q / 96) as f64 + 0.5) * cg / 96.0);
+        let truoc: Vec<bool> = if xem_gan { (0..96 * 96).map(cho).map(|(x, y)| sach.tai(x, y) > 0.0).collect() } else { vec![] };
         let cu = |t: &TraLoi| {
-            let n = 96;
             let (mut c, mut hop) = (0, 0);
-            for q in 0..n * n {
-                let (x, y) = (og.x0 + ((q % n) as f64 + 0.5) * cg / n as f64, og.y0 + ((q / n) as f64 + 0.5) * cg / n as f64);
-                let (p, q) = (t.tai(x, y) > 0.0, sach.tai(x, y) > 0.0);
+            for (q, s) in truoc.iter().enumerate() {
+                let (x, y) = cho(q);
+                let (p, q) = (t.tai(x, y) > 0.0, *s);
                 c += (p && q) as usize;
                 hop += (p || q) as usize;
             }
             c as f64 / hop.max(1) as f64
         };
         // ô nhìn vừa rồi đã đủ gần, hay đang vội, thì khỏi nhìn lại
-        let gan = if nhanh || cg > 0.55 * sach.o.canh { vec![] } else { k.lock().unwrap().hoi(a, &og, &[hop])? }.into_iter().map(|t| (cu(&t), t)).max_by(|a, b| (a.0 + 0.2 * a.1.tin as f64).total_cmp(&(b.0 + 0.2 * b.1.tin as f64)));
+        let t0 = cam::bay_gio();
+        let gan = if xem_gan { k.lock().unwrap().hoi(a, &og, &[hop])? } else { vec![] };
+        t_gan += cam::bay_gio() - t0;
+        let gan = gan.into_iter().map(|t| (cu(&t), t)).max_by(|a, b| (a.0 + 0.2 * a.1.tin as f64).total_cmp(&(b.0 + 0.2 * b.1.tin as f64)));
         let (t, tin) = match gan {
             Some((c, t)) if c > 0.7 => { let s = t.tin; (t, s) }
             _ => { let s = sach.tin; (sach, s) }
         };
         ra.extend(lay_vien(&t, &og, a.w, a.h).map(|v| (v, tin, mo)));
     }
-    println!("  {}: so giấy {:.0} ms, {so_luot} lượt hỏi {:.0} ms, tất cả {:.0} ms", if nhanh { "nhanh" } else { "kỹ" }, (t_so - t_dau) * 1e3, t_hoi * 1e3, (cam::bay_gio() - t_dau) * 1e3);
+    println!("  {}: so giấy {:.0} ms, {so_luot} lượt hỏi {:.0} ms, tất cả {:.0} ms, xét {:.0} ms, nhìn gần {:.0} ms", if nhanh { "nhanh" } else { "kỹ" }, (t_so - t_dau) * 1e3, t_hoi * 1e3, (cam::bay_gio() - t_dau) * 1e3, t_xet * 1e3, t_gan * 1e3);
     Ok(Some((ra, sot)))
 }
 
@@ -604,7 +1044,7 @@ fn gop_vien(a: &Da, b: &Da) -> Option<Da> {
 /// Camera này tách một vật làm hai, camera kia thấy liền một khối: nhập mẩu vào vật. Trả về mã của những mẩu đã nhập.
 /// co: viền nào có viền tương ứng ở camera kia. Mẩu trông giống một vật đã biết thì để yên: đó là vật nhỏ đứng sát vật lớn mà camera kia bị che.
 /// Chỗ camera kia không nhìn tới (khuat) thì không có gì đối chiếu: chỉ nhập khi dính nhau hơn một phần ba đường viền.
-fn nhap_mau(v: &mut [Vat], co: &[bool], quen: impl Fn(Dang) -> bool, khuat: impl Fn(&Vat) -> bool, a: &AnhYuv, q: &[u8], hi: &M3) -> Vec<u64> {
+fn nhap_mau(v: &mut [Vat], co: &[bool], quen: impl Fn(Dang) -> bool, khuat: impl Fn(&Vat) -> bool, a: &Arc<AnhYuv>, q: &Nho, hi: &M3) -> Vec<u64> {
     let mut xong = vec![];
     for i in (0..v.len()).filter(|i| !co[*i]) {
         if dang(&v[i]).is_some_and(&quen) {
@@ -622,7 +1062,7 @@ fn nhap_mau(v: &mut [Vat], co: &[bool], quen: impl Fn(Dang) -> bool, khuat: impl
         }
         let Some(g) = gop_vien(&v[i].v, &v[k].v) else { continue };
         let cu = &v[k];
-        let mut n = Vat::moi(g, cu.tin, q, a);
+        let mut n = Vat::moi(g, cu.tin, q, a, hi);
         (n.so, n.ma, n.sinh) = (cu.so, cu.ma, cu.sinh);
         n.dat(hi);
         xong.push(v[i].ma);
@@ -634,6 +1074,38 @@ fn nhap_mau(v: &mut [Vat], co: &[bool], quen: impl Fn(Dang) -> bool, khuat: impl
 /// Bao nhiêu điểm của viền a (đếm cách một điểm) cách viền b không quá 12 pixel.
 fn ke_nhau(a: &Da, b: &Da) -> usize {
     a.iter().step_by(2).filter(|p| b.iter().any(|q| (p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) < 144.0)).count()
+}
+
+/// Hai viền trông như cùng một vật dù nằm khác chỗ: màu gần như nhau, chiếm chừng ấy chỗ trên giấy. Trả về độ lệch màu.
+fn cung_dang(n: &Vat, x: &Vat) -> Option<f32> {
+    let (a, b, l) = (dang(n)?, dang(x)?, lech_mau(&n.mau, &x.mau));
+    let gan = |p: f64, q: f64| (0.6..1.7).contains(&(p / q.max(0.1)));
+    (l < KHAC_MAU && gan(a.dai, b.dai) && gan(a.dai * a.rong, b.dai * b.rong)).then_some(l)
+}
+
+/// Hai viền chồng lên nhau quá nhiều thì chỉ là một vật: bỏ cái mới hơn, hay bỏ mẩu nằm gọn trong vật kia. Vật đã được khoanh riêng lúc yên thì không coi là mẩu.
+fn bo_trung(ds: &mut Vec<Vat>) {
+    let mut i = 0;
+    while i < ds.len() {
+        let trung = (0..ds.len()).filter(|j| *j != i).any(|j| {
+            let (n, x) = (&ds[i], &ds[j]);
+            if n.bam.che || x.bam.che {
+                return false;
+            }
+            let (g, a, b) = chong(&n.v, &x.v);
+            if g > 0.5 * (a + b - g) { (n.chac, -n.sinh) < (x.chac, -x.sinh) || (n.chac, n.sinh) == (x.chac, x.sinh) && n.ma > x.ma } else { !n.chac && a < b && g > 0.6 * a }
+        });
+        if trung {
+            ds.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// Viền mới n có phải chính là vật x không: trùng nhau quá nửa, hoặc cỡ và màu gần như nhau. g, a, b: phần chung, diện tích của n, của x.
+fn giong(n: &Vat, x: &Vat, g: f64, a: f64, b: f64) -> bool {
+    g > 0.5 * (a + b - g) || (0.6..1.7).contains(&(a / b.max(1.0))) && lech_mau(&n.mau, &x.mau) < KHAC_MAU
 }
 
 /// Mẩu a nằm sát cạnh vật b: ít nhất một phần mười hai đường viền của a cách b không quá 12 pixel.
@@ -649,54 +1121,120 @@ fn khung(v: &Da) -> [f64; 4] {
     v.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |m, p| [m[0].min(p.0), m[1].min(p.1), m[2].max(p.0), m[3].max(p.1)])
 }
 
-/// Hỏi AI về những vật đã biết: mỗi vật một câu, gồm hộp bao và một điểm trong lòng nó. Không thấy thì None.
-fn hoi_biet(k: &Mutex<khoanh::Khoanh>, a: &AnhYuv, ds: &[&Vat]) -> Result<Vec<Option<(Da, f32)>>, String> {
-    let (t0, w, h) = (cam::bay_gio(), a.w as f64, a.h as f64);
-    let hop: Vec<[f64; 4]> = ds.iter().map(|v| khung(&v.v)).collect();
-    let b = hop.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |m, b| [m[0].min(b[0]), m[1].min(b[1]), m[2].max(b[2]), m[3].max(b[3])]);
-    let canh = (1.3 * (b[2] - b[0]).max(b[3] - b[1])).clamp(448.0, w);
-    let dat = |a: f64, b: f64, dai: f64| if canh >= dai { (dai - canh) / 2.0 } else { ((a + b - canh) / 2.0).clamp(0.0, dai - canh) };
-    let o = OCat { x0: dat(b[0], b[2], w), y0: dat(b[1], b[3], h), canh };
-    let cau: Vec<CauHoi> = ds.iter().zip(&hop).map(|(v, b)| {
-        // điểm nằm sâu nhất trong lòng vật
-        let mut tot = (0.0, 0.0, 0.0);
-        to_da_giac(&[v.v.iter().map(|p| (p.0 / 8.0, p.1 / 8.0)).collect()], a.w / 8, a.h / 8, 0, 0, |j, x0, x1| for i in x0..x1 {
-            let (x, y) = (i as f64 * 8.0 + 4.0, j as f64 * 8.0 + 4.0);
-            let r = v.v.iter().step_by(3).map(|p| (p.0 - x).powi(2) + (p.1 - y).powi(2)).fold(f64::MAX, f64::min);
-            if r > tot.0 {
-                tot = (r, x, y);
-            }
-        });
-        let le = 4.0 + 0.03 * (b[2] - b[0]).max(b[3] - b[1]);
-        vec![(tot.1, tot.2, 1), (b[0] - le, b[1] - le, 2), (b[2] + le, b[3] + le, 3)]
-    }).collect();
-    let r = k.lock().unwrap().hoi(a, &o, &cau)?;
+/// AI thấy vật đã biết ra sao ở khung hình vừa xem.
+#[derive(Clone, Copy, PartialEq)]
+enum Lai {
+    /// Chưa hỏi, hay bộ bám còn thấy rõ hơn AI
+    Thoi,
+    /// Bị che khuất, hay đã bị lấy đi
+    Khuat,
+    /// Vẫn nằm trong viền cũ
+    Cu,
+    /// Sang chỗ khác, hay đổi dáng: đã có viền mới
+    Moi,
+}
+
+/// AI tìm lại những vật đang nhớ ở khung hình a, rồi sửa viền của chúng trong `v` cho đúng với khung đó. hoi: vật nào cần tìm.
+fn tim_lai(t: &edgetam::EdgeTam, a: &Arc<AnhYuv>, q: &Nho, hi: &M3, v: &mut [Vat], hoi: &[bool]) -> Result<Vec<Lai>, String> {
+    let mut can: Vec<(&mut Vat, usize)> = v.iter_mut().zip(hoi).enumerate().filter(|(_, (v, h))| **h && v.nho.is_some()).map(|(i, (v, _))| (v, i)).collect();
+    let mut ra = vec![Lai::Thoi; hoi.len()];
+    if can.is_empty() {
+        return Ok(ra);
+    }
+    let edgetam::Luot { thay: r, ms } = t.tim(a, &can.iter().filter_map(|v| v.0.nho.as_deref()).collect::<Vec<_>>())?;
     let t1 = cam::bay_gio();
-    let ra: Vec<_> = ds.par_iter().zip(&hop).enumerate().map(|(i, (v, b))| {
-        // chọn câu trả lời giống hình vật lúc trước nhất
-        let (cw, ch) = (((b[2] - b[0]) / 40.0).max(1.0), ((b[3] - b[1]) / 40.0).max(1.0));
-        let (nx, ny) = (56usize, 56usize);
-        let mut cu = vec![false; nx * ny];
-        to_da_giac(&[v.v.iter().map(|p| ((p.0 - b[0]) / cw + 8.0, (p.1 - b[1]) / ch + 8.0)).collect()], nx, ny, 0, 0, |j, x, y| cu[j * nx + x..j * nx + y].fill(true));
-        let (g, t) = r[4 * i..4 * i + 4].iter().map(|t| {
-            let (mut c, mut hop) = (0, 0);
-            for (q, cu) in cu.iter().enumerate() {
-                let m = t.tai(b[0] + ((q % nx) as f64 - 7.5) * cw, b[1] + ((q / nx) as f64 - 7.5) * ch) > 0.0;
-                c += (m && *cu) as usize;
-                hop += (m || *cu) as usize;
-            }
-            (c as f32 / hop.max(1) as f32, t)
-        }).max_by(|a, b| (a.0 + 0.3 * a.1.tin).total_cmp(&(b.0 + 0.3 * b.1.tin)))?;
-        if g < 0.6 || t.tin < 0.6 {
-            return None;
-        }
-        let le = 0.15 * (b[2] - b[0]).max(b[3] - b[1]) + 16.0;
-        let og = OCat { x0: (b[0] + b[2]) / 2.0 - (b[2] - b[0]).max(b[3] - b[1]) / 2.0 - le, y0: (b[1] + b[3]) / 2.0 - (b[2] - b[0]).max(b[3] - b[1]) / 2.0 - le, canh: (b[2] - b[0]).max(b[3] - b[1]) + 2.0 * le };
-        // màu khác hẳn: đó là ngón tay đang che
-        lay_vien(t, &og, a.w, a.h).filter(|n| lech_mau(&mau(a, n), &v.mau) < KHAC_MAU).map(|v| (v, t.tin))
-    }).collect();
-    println!("  biết: {} vật, AI cả chờ {:.0} ms, viền {:.0} ms", ds.len(), (t1 - t0) * 1e3, (cam::bay_gio() - t1) * 1e3);
+    let l: Vec<(usize, Lai)> = can.par_iter_mut().zip(&r).map(|((v, i), r)| (*i, doi_chieu(v, r, a, q, hi))).collect();
+    println!("  tìm lại {} vật: ảnh {:.0} ms, chờ {:.0} ms, AI {:.0} ms, viền {:.0} ms{}", r.len(), ms[0], ms[1], ms[2], (cam::bay_gio() - t1) * 1e3, l.iter().zip(&r).map(|((_, l), r)| format!(" | {:.1} {}", r.co, match l { Lai::Thoi => "bám", Lai::Khuat => "khuất", Lai::Cu => "chỗ cũ", Lai::Moi => "chỗ mới" })).collect::<String>());
+    l.into_iter().for_each(|(i, l)| ra[i] = l);
     Ok(ra)
+}
+
+/// So chỗ AI thấy vật với viền đang có, sửa viền nếu vật đã đi.
+fn doi_chieu(v: &mut Vat, r: &edgetam::Thay, a: &Arc<AnhYuv>, q: &Nho, hi: &M3) -> Lai {
+    let dem = |m: &[u8]| m.iter().filter(|m| **m > 0).count();
+    let thay = if r.co > 0.0 { r.mat_na() } else { None };
+    let Some(((x0, y0), bw, bh, m)) = thay.filter(|t| 4.0 * dem(&t.3) as f64 > MAU_HO * dien_tich(&v.v).abs()) else {
+        // bộ bám còn thấy gần đủ mép của nó thì nghe bộ bám
+        if v.vang.is_none() && !v.bam.che && v.bam.con_thay(q) > 0.6 {
+            return Lai::Thoi;
+        }
+        (v.bam.the, v.bam.che) = (v.neo, true);
+        return Lai::Khuat;
+    };
+    if let Some(n) = v.nho.as_mut().filter(|_| r.tin > 0.5) {
+        Arc::make_mut(n).them(r);
+    }
+    let (w, h) = (a.w / 4, a.h / 4);
+    let (mut cu, mut moi) = (vec![0u8; w * h], vec![0u8; w * h]);
+    to_da_giac(&[v.v.iter().map(|p| (p.0 / 4.0, p.1 / 4.0)).collect()], w, h, 0, 0, |j, x, y| cu[j * w + x..j * w + y].fill(1));
+    for (j, i) in (0..bh / 2).flat_map(|j| (0..bw / 2).map(move |i| (j, i))) {
+        moi[(y0 / 4 + j) * w + x0 / 4 + i] = m[2 * j * bw + 2 * i];
+    }
+    let cu = no(&cu, w, h, 3, 3);
+    let loi = moi.iter().zip(&cu).filter(|(m, c)| **m > 0 && **c == 0).count() as f64;
+    if v.vang.is_none() && loi < LOI_RA * dem(&moi) as f64 {
+        v.neo = v.bam.the;
+        return Lai::Cu;
+    }
+    let Some(d) = vien_lien(&m, bw, bh, x0, y0, v, hi) else { return Lai::Thoi };
+    let mut n = Vat::moi(d, r.tin, q, a, hi);
+    (n.ma, n.so, n.sinh, n.mo, n.mau, n.nho, n.can_nho, n.chac) = (v.ma, v.so, v.sinh, v.mo, v.mau, v.nho.take(), v.can_nho.take(), v.chac);
+    *v = n;
+    Lai::Moi
+}
+
+/// Viền của vật từ mặt nạ. Tay cầm ngang làm nó đứt thành mấy khúc thì nối lại bằng bao lồi, nếu dáng cũ của nó vốn lồi.
+fn vien_lien(m: &[u8], bw: usize, bh: usize, x0: usize, y0: usize, cu: &Vat, hi: &M3) -> Option<Da> {
+    let loi = dien_tich(&cu.goc).abs() > 0.8 * dien_tich(&bao_loi(&mut cu.goc.clone())).abs();
+    let (nh, vung) = danh_so(m, bw, bh, true);
+    let dai = hop_nho(&cu.giay).map_or(0.0, |h| h[2]);
+    let mut thu: Vec<usize> = (0..vung.len()).collect();
+    thu.sort_by_key(|k| std::cmp::Reverse(vung[*k].n));
+    let mut b: Da = vec![];
+    let mut noi = 0;
+    for k in thu.iter().filter(|_| loi) {
+        let la = |v: &u32| *v == *k as u32 + 1;
+        let mut p = b.clone();
+        p.extend(nh.chunks_exact(bw).enumerate().filter_map(|(j, r)| Some((j, r.iter().position(la)?, r.iter().rposition(la)?))).flat_map(|(j, a, b)| [a, b].map(|i| ((x0 + 2 * i) as f64, (y0 + 2 * j) as f64))));
+        let g = bao_loi(&mut p);
+        // vật không thể dài hơn chính nó: mảnh ở xa là nhận nhầm
+        if b.is_empty() || hop_nho(&g.iter().map(|p| chieu(hi, p.0, p.1)).collect()).is_some_and(|h| h[2] < 1.2 * dai) {
+            b = g;
+            noi += 1;
+        }
+    }
+    if noi < 2 {
+        return vien_lon(m, bw, bh, x0, y0);
+    }
+    // các điểm cách nhau chừng 4 pixel như mọi viền khác
+    let mut ra = vec![];
+    for i in 0..b.len() {
+        let (p, q) = (b[i], b[(i + 1) % b.len()]);
+        let n = ((q.0 - p.0).hypot(q.1 - p.1) / 4.0).ceil().max(1.0);
+        ra.extend((0..n as usize).map(|k| (p.0 + (q.0 - p.0) * k as f64 / n, p.1 + (q.1 - p.1) * k as f64 / n)));
+    }
+    (ra.len() >= 6).then_some(ra)
+}
+
+/// Ghi nhớ những vật vừa được khoanh từ đầu, để lúc có gì động thì AI tìm lại được.
+fn ghi_nho(cam: &Cam, t: &edgetam::EdgeTam) -> Result<(), String> {
+    loop {
+        // mỗi lượt lo những vật khoanh trên cùng một khung hình
+        let (a, ds) = {
+            let m = cam.m.lock().unwrap();
+            let Some(a) = m.vat.iter().chain(&m.vang).find_map(|v| v.can_nho.clone()) else { return Ok(()) };
+            let ds: Vec<(u64, Da)> = m.vat.iter().chain(&m.vang).filter(|v| v.can_nho.as_ref().is_some_and(|b| Arc::ptr_eq(&a, b))).map(|v| (v.ma, v.goc.clone())).collect();
+            (a, ds)
+        };
+        let r = t.ghi_nho(&a, &ds.iter().map(|d| &d.1[..]).collect::<Vec<_>>())?;
+        let mut m = cam.m.lock().unwrap();
+        let m = &mut *m;
+        for ((ma, _), n) in ds.into_iter().zip(r) {
+            if let Some(v) = m.vat.iter_mut().chain(&mut m.vang).find(|v| v.ma == ma && v.can_nho.as_ref().is_some_and(|b| Arc::ptr_eq(&a, b))) {
+                (v.nho, v.can_nho) = (Some(Arc::new(n)), None);
+            }
+        }
+    }
 }
 
 /// Hình chữ nhật nhỏ nhất bao một đa giác lồi: tâm, dài, rộng, góc (độ).
@@ -728,14 +1266,16 @@ fn ghep(c: &Chung) {
     let mut nho = c.nho.lock().unwrap();
     let gio = cam::bay_gio();
     let mut m: Vec<_> = c.cam.iter().map(|c| c.m.lock().unwrap()).collect();
-    let hs: Vec<M3> = m.iter().zip(&c.cam).map(|(m, c)| m.hi.map_or(c.g.tt.h_tai(0.0), |h| nghich_dao(&h))).collect();
+    // camera nào chưa biết chắc tờ giấy ở đâu thì đứng ngoài
+    let tin: Vec<bool> = m.iter().map(|m| m.tin()).collect();
+    let hs: Vec<Option<M3>> = m.iter().map(|m| m.hi.filter(|_| m.tin()).map(|h| nghich_dao(&h))).collect();
     // hai camera đều yên và đã khoanh kỹ xong
     let yen = m.iter().all(|m| m.moc.is_some() && !m.khac && gio - m.yen_tu > YEN && !m.ban.iter().chain(&m.cho).any(|b| *b));
     let nen: Vec<_> = m.iter().map(|m| (m.anh.clone(), m.q.clone(), m.hi)).collect();
     let (a, b) = m.split_at_mut(1);
     let (a, mut b) = (&mut a[0].vat, b.first_mut());
     let mut cap = vec![];
-    if let Some(b) = &b {
+    if let Some(b) = b.as_ref().filter(|_| tin.iter().all(|t| *t)) {
         for (i, p) in a.iter().enumerate() {
             for (j, q) in b.vat.iter().enumerate() {
                 let g = giao_loi(&p.giay, &q.giay);
@@ -747,8 +1287,17 @@ fn ghep(c: &Chung) {
             }
         }
     }
+    // lúc động thì camera này thấy trước camera kia một chút, hai vết chưa kịp chồng lên nhau: hai vật đang mang cùng một số thì vẫn là một cặp. Yên rồi mới xét lại
+    if let Some(b) = b.as_ref().filter(|_| !yen) {
+        for (i, p) in a.iter().enumerate().filter(|p| p.1.so > 0) {
+            if let Some(j) = b.vat.iter().position(|q| q.so == p.so) {
+                let g = if p.bam.che { b.vat[j].giay.clone() } else { p.giay.clone() };
+                cap.push((9.0, i, j, g));
+            }
+        }
+    }
     cap.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let (mut da, mut db) = (vec![false; a.len()], vec![false; b.as_ref().map_or(0, |b| b.vat.len())]);
+    let (mut da, mut db) = (vec![!tin[0]; a.len()], vec![!tin[tin.len() - 1]; b.as_ref().map_or(0, |b| b.vat.len())]);
     let mut nhom: Vec<(Option<usize>, Option<usize>, Da)> = vec![];
     for (_, i, j, g) in cap {
         if !da[i] && !db[j] {
@@ -757,10 +1306,10 @@ fn ghep(c: &Chung) {
         }
     }
     // cả chỗ vật đứng nằm gọn trong ảnh của camera kia
-    let thay = |v: &Vat, kia: &M3| v.giay.iter().all(|p| {
-        let (x, y) = chieu(kia, p.0, p.1);
+    let thay = |v: &Vat, kia: &Option<M3>| kia.is_some_and(|kia| v.giay.iter().all(|p| {
+        let (x, y) = chieu(&kia, p.0, p.1);
         x > 10.0 && y > 10.0 && x < RONG as f64 - 10.0 && y < CAO as f64 - 10.0
-    });
+    }));
     let mut nhap: Vec<u64> = vec![];
     if let Some(b) = b.as_mut().filter(|_| yen) {
         for (thu, v, co) in [(0, &mut *a, &mut da), (1, &mut b.vat, &mut db)] {
@@ -780,12 +1329,16 @@ fn ghep(c: &Chung) {
         }
     }
     // chỉ một camera thấy, mà chỗ đó camera kia nhìn rõ: mẩu nhỏ thì là bóng đổ hay ô lưới khoanh nhầm
-    let that = |v: &Vat, kia: &M3| {
-        v.so > 0 || !thay(v, kia) || dien_tich(&v.giay).abs() > 5.0 && v.tin > 0.8
+    let that = |v: &Vat, kia: &Option<M3>, ben_kia: &[Vat]| {
+        v.so > 0 || !thay(v, kia) || dien_tich(&v.giay).abs() > 5.0 && v.tin > 0.8 || ben_kia.iter().any(|k| {
+            // bên kia khoanh dính nó vào một vật khác
+            let g = giao_loi(&v.giay, &k.giay);
+            g.len() > 2 && dien_tich(&g).abs() > 0.3 * dien_tich(&v.giay).abs()
+        })
     };
     if let Some(b) = b.as_mut() {
-        (0..a.len()).filter(|i| !da[*i] && that(&a[*i], &hs[1])).for_each(|i| nhom.push((Some(i), None, a[i].giay.clone())));
-        (0..b.vat.len()).filter(|j| !db[*j] && that(&b.vat[*j], &hs[0])).for_each(|j| nhom.push((None, Some(j), b.vat[j].giay.clone())));
+        (0..a.len()).filter(|i| !da[*i] && that(&a[*i], &hs[1], &b.vat)).for_each(|i| nhom.push((Some(i), None, a[i].giay.clone())));
+        (0..b.vat.len()).filter(|j| !db[*j] && that(&b.vat[*j], &hs[0], a)).for_each(|j| nhom.push((None, Some(j), b.vat[j].giay.clone())));
     }
     // nhóm nào không dựng nổi hình chữ nhật (mảnh vụn) thì bỏ
     let (mut ung, mut ds_thay) = (vec![], vec![]);
@@ -825,12 +1378,18 @@ fn ghep(c: &Chung) {
 /// Tính lại vị trí, cỡ, góc của từng vật từ viền lúc này của hai camera.
 fn tinh_ds(c: &Chung) {
     let co = (c.cam[0].g.go.luoi.cot as f64, c.cam[0].g.go.luoi.hang as f64);
-    let mut vet: BTreeMap<u32, Vec<Da>> = BTreeMap::new();
+    let mut vet: BTreeMap<u32, Vec<(bool, Da)>> = BTreeMap::new();
     for cam in &c.cam {
-        cam.m.lock().unwrap().vat.iter().filter(|v| v.so > 0).for_each(|v| vet.entry(v.so).or_default().push(v.giay.clone()));
+        let m = cam.m.lock().unwrap();
+        m.vat.iter().filter(|v| v.so > 0 && m.tin()).for_each(|v| vet.entry(v.so).or_default().push((v.bam.che, v.giay.clone())));
     }
     let r = |v: f64| (v * 100.0).round() / 100.0;
-    let ra = vet.into_iter().filter_map(|(so, v)| {
+    let ra = vet.into_iter().filter_map(|(so, mut v)| {
+        // camera nào đang bị che thì nghe camera kia
+        if v.iter().any(|v| !v.0) {
+            v.retain(|v| !v.0);
+        }
+        let v: Vec<Da> = v.into_iter().map(|v| v.1).collect();
         let mut g = if v.len() > 1 { giao_loi(&v[0], &v[1]) } else { v[0].clone() };
         if g.len() < 3 {
             g = v[0].clone();
@@ -842,79 +1401,89 @@ fn tinh_ds(c: &Chung) {
 }
 
 /// Mỗi camera một luồng, dùng chung GPU: lúc camera này so giấy hay lọc kết quả thì camera kia hỏi AI.
-fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>) -> Result<(), String> {
+fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>, t_ai: &edgetam::EdgeTam) -> Result<(), String> {
     let (bw, bh) = (RONG / O, CAO / O);
-    let mut trong = vec![];
-    let mut tt = cam.g.tt;
-    let mut canh: Option<Canh> = None;
+    let thu = c.cam.iter().position(|x| std::ptr::eq(x, cam)).unwrap_or(0);
+    let mut giay: Option<Giay> = None;
     let mut lan_tim = 0.0;
+    // tìm giấy hỏng mấy lần liền thì giãn ra, kẻo chiếm máy suốt lúc tờ giấy bị cất đi
+    let (mut hong, mut cho_toi, mut lan_soat) = (0, 0.0, 0.0);
+    nhuong(5);
     while !DUNG.load(Ordering::Relaxed) {
         let dang_dong = |m: &Mat| m.khac && m.moc.is_some() && cam::bay_gio() - m.yen_tu < YEN;
         let kia_dong = c.cam.iter().any(|c| !std::ptr::eq(c, cam) && dang_dong(&c.m.lock().unwrap()));
         let viec = {
             let mut m = cam.m.lock().unwrap();
-            let yen = !(kia_dong && m.moc.is_some()) && cam::bay_gio() - m.yen_tu > YEN;
+            let ca_yen = cam::bay_gio() - m.yen_tu > YEN;
+            let yen = !(kia_dong && m.moc.is_some()) && ca_yen;
             let co_cho = m.cho.iter().any(|b| *b);
             let yen_o = if co_cho { yen_o(&m.dong_o, m.luc) } else { vec![] };
             // chỗ nào vừa yên thì tìm nhanh vật ở đó ngay, dù chỗ khác còn động. Yên hết rồi mới khoanh kỹ
-            let tim = m.moc.is_some() && (cam::bay_gio() - m.yen_tu > YEN || m.luc - lan_tim > NHIP_TIM) && m.cho.iter().zip(&yen_o).any(|(a, b)| *a && *b);
-            let ky = yen && !co_cho && (m.khac || m.ban.iter().any(|b| *b));
-            // lần đầu thì chờ cảnh yên để tìm tờ giấy
-            m.anh.clone().filter(|_| ky || tim || m.khac && m.moc.is_some()).map(|a| (tim, a, m.o.clone(), m.luc, ky, m.vat.clone(), m.moc.clone(), std::mem::take(&mut m.ban), m.q.clone(), m.cho.clone(), yen_o))
+            let tim = m.moc.is_some() && (cam::bay_gio() - m.yen_tu > YEN || m.luc - lan_tim > NHIP_TIM) && m.cho.iter().zip(&yen_o).zip(&m.tay).any(|((a, b), t)| *a && *b && !*t);
+            // chỗ có tay thì để đó, tay rút ra mới khoanh
+            let ho = |v: &[bool]| v.iter().zip(&m.tay).any(|(b, t)| *b && !*t);
+            let ky = yen && !ho(&m.cho) && (m.khac || ho(&m.ban));
+            // tờ giấy mất dấu thì tìm ngay, không đợi yên. Còn không thì lâu lâu soát lại: giấy nhích vài pixel không đủ để thấy có gì đổi
+            let gio = cam::bay_gio();
+            let mat = m.loi_giay.is_some() || giay.is_none();
+            let soat = mat || m.nghi && ca_yen || gio - lan_soat > if ca_yen { NHIP_SOAT.0 } else { NHIP_SOAT.1 };
+            let theo = m.khac && m.moc.is_some();
+            m.anh.clone().filter(|_| (!mat || gio > cho_toi) && (ky || tim || soat || theo)).map(|a| (ca_yen, soat, theo, tim, a, m.o.clone(), m.luc, ky, [&m.vat[..], &m.vang[..]].concat(), m.moc.clone(), std::mem::take(&mut m.ban), m.q.clone(), m.cho.clone(), yen_o, m.tay.clone()))
         };
-        let Some((tim, a, o, luc, ky, cu_vat, moc, mut ban, q, mut cho, yen_o)) = viec else {
+        let Some((ca_yen, soat, theo, tim, a, o, luc, ky, cu_vat, moc, mut ban, q, mut cho, yen_o, tay)) = viec else {
+            ghi_nho(cam, t_ai)?;
             std::thread::sleep(Duration::from_millis(3));
             continue;
         };
         let t = cam::bay_gio();
-        if canh.is_none() {
-            match tim_giay(c, &cam.g, &a) {
-                KetBam::Duoc(b) if b.sai < 0.6 && b.khop >= 30 => {
-                    println!("Cam {}: thấy giấy, khớp {}/{} mảng, sai {:.2} pixel, dời {:.1} pixel so với lúc đo", cam.g.so, b.khop, b.xet, b.sai, b.doi);
-                    cam.m.lock().unwrap().loi_giay = None;
-                    tt = b.tt;
-                    nho_giay(c, &cam.g, &tt);
-                    canh = Some(cam.g.canh(&tt));
-                    trong = tren_giay(&nghich_dao(&canh.as_ref().unwrap().luoi.h), &cam.g.go.luoi);
-                }
-                kq => {
-                    let vi = match kq {
-                        KetBam::Duoc(b) => format!("khớp {}/{} mảng, sai {:.2} pixel", b.khop, b.xet, b.sai),
-                        KetBam::Thieu => "bị che gần hết".into(),
-                        KetBam::Truot => "giấy hay camera đã dời".into(),
-                    };
-                    let mut m = cam.m.lock().unwrap();
-                    if m.loi_giay.is_none() {
-                        println!("Cam {}: không thấy tờ giấy đúng chỗ đã đo ({vi})", cam.g.so);
+        if ky || tim || soat {
+            // toạ độ chỉ đúng khi biết chắc tờ giấy đang ở đâu: soát trước đã
+            let truoc = cam.m.lock().unwrap().tin();
+            let r = soat_giay(c, thu, &mut giay, &a, ca_yen);
+            lan_soat = cam::bay_gio();
+            match r {
+                Soat::Yen => {
+                    hong = 0;
+                    // nãy giờ camera này đứng ngoài, giờ chắc chỗ tờ giấy rồi thì ghép các vật với camera kia
+                    if !truoc {
+                        ghep(c);
                     }
-                    m.loi_giay = Some(format!("Không thấy tờ giấy đúng chỗ đã đo ({vi})"));
-                    drop(m);
-                    std::thread::sleep(Duration::from_millis(300));
+                }
+                Soat::Moi => {
+                    hong = 0;
+                    continue;
+                }
+                Soat::Doi => {
+                    cam.m.lock().unwrap().ban = ban;
+                    std::thread::sleep(Duration::from_millis(30));
+                    continue;
+                }
+                Soat::Mat => {
+                    hong = (hong + 1).min(8);
+                    cho_toi = lan_soat + 0.25 * hong as f64;
                     continue;
                 }
             }
-        }
-        if ky && moc.is_some() {
-            // yên rồi: kéo đồ có làm xô tờ giấy hay camera không
-            if let KetBam::Duoc(b) = cam.g.bam(&LopSang::cua(&a, 0, 0), &tt, |_, _| true) {
-                if b.sai < 0.6 && b.khop >= 40 && b.doi > 1.0 {
-                    println!("Cam {}: giấy xê dịch {:.1} pixel, chỉnh lại", cam.g.so, b.doi);
-                    tt = b.tt;
-                    nho_giay(c, &cam.g, &tt);
-                    canh = Some(cam.g.canh(&tt));
-                    trong = tren_giay(&nghich_dao(&canh.as_ref().unwrap().luoi.h), &cam.g.go.luoi);
+            if !(ky || tim || theo) {
+                cam.m.lock().unwrap().ban = ban;
+                if let Some(t) = giay.as_mut().filter(|t| t.thieu && ca_yen) {
+                    t.them_mau(&cam.g);
                 }
+                continue;
             }
         }
-        let cc = canh.as_ref().unwrap();
+        let Some(gi) = giay.as_mut() else { continue };
+        gi.dung_canh(&cam.g, &a);
+        let gi = &*gi;
+        let (cc, luoi_giay, trong) = (&gi.canh.as_ref().unwrap().0, &gi.soi, &gi.trong);
         ban.resize(bw * bh, false);
         cho.resize(bw * bh, false);
         // chỗ đổi so với lần xem trước
         let mut doi = vec![false; bw * bh];
         match &moc {
-            None => ban.clone_from(&trong),
+            None => ban.clone_from(trong),
             Some(g) => {
-                for q in o_doi(&o, g, &trong) {
+                for q in o_doi(&o, g, trong) {
                     let (x, y) = (q % bw, q / bw);
                     (y.saturating_sub(1)..(y + 2).min(bh)).for_each(|j| doi[j * bw + x.saturating_sub(1)..j * bw + (x + 2).min(bw)].fill(true));
                 }
@@ -923,166 +1492,291 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>) -> Result<(), Strin
         for q in (0..bw * bh).filter(|q| doi[*q]) {
             (ban[q], cho[q]) = (true, true);
         }
-        let vung: Vec<bool> = cho.iter().enumerate().map(|(q, c)| *c && yen_o.get(q) == Some(&true)).collect();
+        let vung: Vec<bool> = cho.iter().enumerate().map(|(q, c)| *c && yen_o.get(q) == Some(&true) && !tay[q]).collect();
         let hoi_lai = if ky { &ban } else { &doi };
-        // vật bị đụng tới thì xem lại trọn chỗ của nó, vật khác thì giữ nguyên
-        let (mut can, mut san, mut dung) = (ban.clone(), vec![], vec![]);
-        for v in &cu_vat {
-            if !v.v.iter().any(|p| hoi_lai[(p.1 as usize / O).min(bh - 1) * bw + (p.0 as usize / O).min(bw - 1)]) {
-                san.push(v);
-                continue;
-            }
-            dung.push(v);
-            let b = khung(&v.v).map(|t| t.max(0.0) as usize / O);
-            (b[1]..=b[3].min(bh - 1)).for_each(|j| can[j * bw + b[0].min(bw - 1)..=j * bw + b[2].min(bw - 1)].fill(true));
-        }
-        let co_hoi = tim || ky || !dung.is_empty();
-        let hi = nghich_dao(&cc.luoi.h);
-        let mut biet = vec![];
-        let tim_moi = ky || tim;
-        // vật cũ nằm ngay chỗ vừa yên thì khoanh lại từ đầu luôn, để mẩu thiếu mẩu thừa nhập lại thành một
-        let xem_lai: Vec<&Vat> = if tim {
-            lan_tim = luc;
-            cu_vat.iter().filter(|v| {
-                let o: Vec<usize> = v.v.iter().map(|p| (p.1.max(0.0) as usize / O).min(bh - 1) * bw + (p.0.max(0.0) as usize / O).min(bw - 1)).collect();
-                o.iter().any(|q| vung[*q]) && o.iter().filter(|q| yen_o[**q]).count() * 10 > o.len() * 9
-            }).collect()
-        } else {
-            vec![]
-        };
-        if !ky {
-            for l in dung.chunks(4) {
-                biet.extend(hoi_biet(k, &a, l)?);
-            }
-        }
-        let (moi, sot) = if tim_moi {
-            if !ky {
-                can.clone_from(&vung);
-                for v in &xem_lai {
-                    let b = khung(&v.v).map(|t| t.max(0.0) as usize / O);
-                    (b[1].min(bh - 1)..=b[3].min(bh - 1)).for_each(|j| can[j * bw + b[0].min(bw - 1)..=j * bw + b[2].min(bw - 1)].fill(true));
-                }
-            }
-            let vs: Vec<Da> = cu_vat.iter().filter(|v| if ky { san.iter().any(|s| s.ma == v.ma) } else { !xem_lai.iter().any(|x| x.ma == v.ma) }).map(|v| v.v.clone()).collect();
-            // có gì động lại, ở camera nào cũng vậy, thì bỏ dở việc khoanh kỹ mà theo ngay
-            let thoi = || c.cam.iter().any(|c| c.m.try_lock().is_ok_and(|m| dang_dong(&m)));
-            match khoanh_het(k, &a, cc, &vs, &can, !ky, thoi)? {
-                Some(r) => r,
-                None => {
-                    cam.m.lock().unwrap().ban = ban;
-                    continue;
-                }
-            }
-        } else {
-            (vec![], vec![])
-        };
+        let o_cua = |v: &Vat| v.v.iter().map(|p| (p.1.max(0.0) as usize / O).min(bh - 1) * bw + (p.0.max(0.0) as usize / O).min(bw - 1)).collect::<Vec<_>>();
+        // vật bị đụng tới thì AI tìm lại nó. Vật đang khuất thì lúc nào cũng tìm: có khi nó đã được mang sang chỗ khác
+        let hoi: Vec<bool> = cu_vat.iter().map(|v| v.vang.is_some() || v.bam.che || o_cua(v).iter().any(|q| hoi_lai[*q])).collect();
+        let hi = gi.hi;
+        // mọi vật ở đúng khung hình này, theo AI
+        let mut nay = cu_vat.clone();
+        let lai = tim_lai(t_ai, &a, &q, &hi, &mut nay, &hoi)?;
+        nay.iter_mut().zip(&lai).filter(|(_, l)| **l != Lai::Thoi).for_each(|(v, _)| v.dat(&hi));
+        // vật không còn ở chỗ cũ: chỗ đó giờ nhìn thấy rõ là giấy trống
+        let het: Vec<bool> = (0..nay.len()).map(|i| nay[i].vang.is_none() && (lai[i] == Lai::Khuat || lai[i] == Lai::Thoi && nay[i].bam.che) && la_giay(&a, &cc.chuan, &nay[i].v) == Some(true)).collect();
+        let mat = |i: usize| lai[i] == Lai::Khuat || het[i] || nay[i].vang.is_some() && lai[i] == Lai::Thoi;
+        // bước một: đưa ngay chỗ mới của các vật đã biết lên màn hình, rồi mới đi tìm vật mới
+        let luoi = (cc.luoi.cot as f64, cc.luoi.hang as f64);
+        let co_theo = het.iter().any(|h| *h) || lai.iter().any(|l| *l != Lai::Thoi);
         {
-            let thu = c.cam.iter().position(|x| std::ptr::eq(x, cam)).unwrap_or(0);
-            // mảng lớn mà mờ: vật trong suốt đã biết thì nhận, không thì có thể chỉ là bóng tay trên giấy
-            let moi: Vec<(Vat, bool)> = moi.into_iter().map(|(v, tin, mo)| {
-                let mut v = Vat::moi(v, tin, &q, &a);
-                v.dat(&hi);
-                v.mo = mo;
-                let la = mo && dien_tich(&v.giay).abs() > 20.0 && !dang(&v).is_some_and(|d| c.nho.lock().unwrap().quen(thu, d));
-                (v, la)
-            }).collect();
-            let biet: Vec<Option<Vat>> = biet.into_iter().map(|b| b.map(|(v, tin)| Vat::moi(v, tin, &q, &a))).collect();
             let mut m = cam.m.lock().unwrap();
             m.hi = Some(hi);
             let gio = m.q.clone();
-            let mut ra = vec![];
-            for mut v in std::mem::take(&mut m.vat) {
-                let Some(i) = dung.iter().position(|d| d.ma == v.ma) else {
-                    ra.push(v);
+            let (mut ra, mut vang): (Vec<Vat>, Vec<Vat>) = (vec![], vec![]);
+            let (cu, xa) = (std::mem::take(&mut m.vat), std::mem::take(&mut m.vang));
+            for mut v in cu.into_iter().chain(xa) {
+                // vật vừa được nhập thêm mẩu trong lúc AI chạy: để nguyên
+                let cung = |c: &Vat| c.ma == v.ma && c.can_nho.as_ref().map(Arc::as_ptr) == v.can_nho.as_ref().map(Arc::as_ptr);
+                let Some(i) = cu_vat.iter().position(cung) else {
+                    if v.vang.is_some() { vang.push(v) } else { ra.push(v) }
                     continue;
                 };
-                match biet.get(i).cloned().flatten() {
-                    // trong lúc AI khoanh thì vật đã đi tiếp: dời viền mới tới chỗ bộ bám đang thấy
-                    // tay che bớt thì viền mới bị khuyết: giữ hình cũ, bộ bám lo chỗ của nó
-                    Some(n) if !ky && !tim && dien_tich(&n.goc).abs() < CHE * dien_tich(&v.goc).abs() => {
-                        v.hut = 0;
-                        ra.push(v);
-                    }
-                    Some(mut n) => {
-                        n.bam.duoi_kip(&dung[i].bam, &v.bam);
-                        (n.so, n.ma, n.sinh, n.mo) = (v.so, v.ma, v.sinh, v.mo);
-                        n.bam.theo(&gio);
+                match lai[i] {
+                    // trong lúc AI chạy thì vật đã đi tiếp: dời viền mới tới chỗ bộ bám đang thấy
+                    Lai::Moi => {
+                        let mut n = nay[i].clone();
+                        n.so = v.so;
+                        if v.vang.is_none() {
+                            n.bam.duoi_kip(&cu_vat[i].bam, &v.bam);
+                        }
+                        n.bam.theo_xa(&gio);
                         n.dat(&hi);
                         ra.push(n);
                     }
-                    None if !ky => {
-                        // chỗ đó giờ mang màu khác hẳn: tay đang che, viền này không còn đúng
-                        v.hut += if lech_mau(&mau(&a, &dung[i].v), &v.mau) > KHAC_MAU { 2 } else { 1 };
-                        if v.hut < HUT {
-                            ra.push(v);
+                    _ if v.vang.is_some() => {
+                        if v.vang.is_some_and(|t| luc - t < NHO_VANG) {
+                            vang.push(v);
                         }
                     }
-                    None => {}
+                    _ if het[i] => {
+                        (v.vang, v.nho) = (Some(luc), nay[i].nho.clone());
+                        vang.push(v);
+                    }
+                    Lai::Thoi => ra.push(v),
+                    Lai::Khuat | Lai::Cu => {
+                        if lai[i] == Lai::Khuat {
+                            v.bam = nay[i].bam.clone();
+                            v.dat(&hi);
+                        }
+                        (v.nho, v.neo) = (nay[i].nho.clone(), nay[i].neo);
+                        ra.push(v);
+                    }
+                }
+            }
+            bo_trung(&mut ra);
+            // được cầm ra khỏi lưới: thôi hiện, nhưng còn nhớ để lúc nó về thì nhận lại
+            for mut v in std::mem::take(&mut ra) {
+                if dung_tren_luoi(&v.v, &hi, luoi) {
+                    ra.push(v);
+                } else if v.nho.is_some() {
+                    v.vang = Some(luc);
+                    vang.push(v);
+                }
+            }
+            (m.vat, m.vang) = (ra, vang);
+            (m.cho, m.ban, m.moc, m.khac) = (cho.clone(), ban.clone(), Some(o), false);
+            if co_theo {
+                m.ms = (cam::bay_gio() - t) * 1000.0;
+                m.tre = (cam::bay_gio() - luc) * 1000.0;
+                m.lan += 1;
+                println!("Cam {}: {} viền, {} vật vắng, trễ {:.0} ms", cam.g.so, m.vat.len(), m.vang.len(), m.tre);
+            }
+        }
+        if co_theo {
+            ghep(c);
+        }
+        if !(ky || tim) {
+            continue;
+        }
+        // bước hai: khoanh từ đầu những chỗ vừa đổi mà nay đã yên. Chỗ của từng vật đã yên chưa?
+        let yen_cho: Vec<bool> = nay.iter().map(|v| { let o = o_cua(v); !o.iter().any(|q| tay[*q]) && (ky || o.iter().filter(|q| yen_o[**q]).count() * 10 > o.len() * 9) }).collect();
+        // vật cũ nằm ngay chỗ đó cũng khoanh lại cho viền sắc
+        let chon: Vec<bool> = if ky { ban.iter().zip(&tay).map(|(b, t)| *b && !*t).collect() } else { vung.clone() };
+        let xem_lai: Vec<bool> = (0..nay.len()).map(|i| yen_cho[i] && !mat(i) && o_cua(&nay[i]).iter().any(|q| chon[*q])).collect();
+        if tim {
+            lan_tim = luc;
+        }
+        let mut can = chon.clone();
+        for v in nay.iter().zip(&xem_lai).filter(|v| *v.1).map(|v| v.0) {
+            let b = khung(&v.v).map(|t| t.max(0.0) as usize / O);
+            (b[1].min(bh - 1)..=b[3].min(bh - 1)).for_each(|j| can[j * bw + b[0].min(bw - 1)..=j * bw + b[2].min(bw - 1)].fill(true));
+        }
+        let vs: Vec<Da> = (0..nay.len()).filter(|i| !xem_lai[*i] && !mat(*i)).map(|i| nay[i].v.clone()).collect();
+        // có gì động lại, ở camera nào cũng vậy, thì bỏ dở việc khoanh kỹ mà theo ngay
+        let thoi = || c.cam.iter().any(|c| c.m.try_lock().is_ok_and(|m| dang_dong(&m)));
+        let Some((mut moi, sot)) = khoanh_het(k, &a, cc, luoi_giay, &vs, &can, !ky, thoi)? else { continue };
+        {
+            // mẩu lớn xét trước: nó nhận lại số của vật cũ
+            moi.sort_by(|a, b| dien_tich(&b.0).abs().total_cmp(&dien_tich(&a.0).abs()));
+            // mảng lớn mà mờ: vật trong suốt đã biết thì nhận, không thì có thể chỉ là bóng tay trên giấy
+            let moi: Vec<(Vat, bool)> = moi.into_iter().map(|(v, tin, mo)| {
+                let mut v = Vat::moi(v, tin, &q, &a, &hi);
+                v.dat(&hi);
+                (v.mo, v.chac) = (mo, ky);
+                let la = mo && dien_tich(&v.giay).abs() > 20.0 && !dang(&v).is_some_and(|d| c.nho.lock().unwrap().quen(thu, d));
+                (v, la)
+            }).collect();
+            // chỗ của vật này đang có thứ khác nằm đè lên không
+            let bi_de = |i: usize| {
+                let x = &nay[i];
+                let de = |n: &Vat| {
+                    let (g, to, be) = chong(&n.v, &x.v);
+                    g > 0.5 * be && !giong(n, x, g, to, be)
+                };
+                moi.iter().any(|n| de(&n.0)) || (0..nay.len()).any(|j| j != i && !mat(j) && de(&nay[j]))
+            };
+            let di: Vec<u64> = (0..nay.len()).filter(|i| lai[*i] == Lai::Khuat && nay[*i].vang.is_none() && !het[*i] && yen_cho[*i] && !bi_de(*i)).map(|i| nay[i].ma).collect();
+            let mut m = cam.m.lock().unwrap();
+            let gio = m.q.clone();
+            let (mut ra, mut vang) = (std::mem::take(&mut m.vat), std::mem::take(&mut m.vang));
+            // chỗ đã yên mà không thấy vật, cũng không có gì đè lên: nó đã rời chỗ
+            for mut v in std::mem::take(&mut ra) {
+                if v.bam.che && di.contains(&v.ma) {
+                    v.vang = Some(luc);
+                    vang.push(v);
+                } else {
+                    ra.push(v);
                 }
             }
             for (mut n, la) in moi {
+                let o = o_cua(&n);
+                if o.iter().filter(|q| tay[**q]).count() * 5 > o.len() {
+                    continue;
+                }
                 if !ky {
                     // mẩu dính liền một vật đã biết thì là đầu bút, đầu ống tiêm
-                    if la || n.mau[2] > MAU_DA || cu_vat.iter().any(|v| !xem_lai.iter().any(|x| x.ma == v.ma) && dinh_lien(&n.goc, &v.v)) {
+                    if la || (0..nay.len()).any(|i| !xem_lai[i] && !mat(i) && dinh_lien(&n.goc, &nay[i].v)) {
                         continue;
                     }
                 }
                 let mut dinh: Vec<(f64, &Vat)> = vec![];
                 let mut to = 0.0;
-                for x in &xem_lai {
+                for (i, x) in nay.iter().enumerate().filter(|(i, _)| xem_lai[*i] || lai[*i] == Lai::Khuat && !het[*i] && yen_cho[*i]) {
                     let (g, a, b) = chong(&n.v, &x.v);
                     to = a;
-                    if g > 0.5 * a.min(b) {
+                    // thứ khác nằm đè lên vật đang khuất thì không được lấy số của nó
+                    if g > 0.5 * a.min(b) && (lai[i] != Lai::Khuat || giong(&n, x, g, a, b)) {
                         dinh.push((b, x));
                     }
+                }
+                // hai vật nằm sát nhau mà lần này khoanh dính làm một: giữ hai viền đang có
+                if dinh.iter().filter(|d| d.1.chac && ra.iter().any(|v| v.ma == d.1.ma)).count() > 1 {
+                    continue;
                 }
                 if let Some((b, x)) = dinh.iter().max_by(|a, b| a.0.total_cmp(&b.0)) {
                     // chỉ là một mẩu của vật đã có
                     if to < 0.7 * b && ra.iter().any(|v| v.ma == x.ma) {
                         continue;
                     }
-                    (n.so, n.ma, n.sinh) = (x.so, x.ma, x.sinh);
+                    (n.so, n.ma, n.sinh, n.nho, n.chac) = (x.so, x.ma, x.sinh, x.nho.clone(), n.chac || x.chac);
                     ra.retain(|v| !dinh.iter().any(|d| d.1.ma == v.ma));
+                } else {
+                    // chỗ này trước không có gì: chính là vật vừa rời chỗ kia, nếu trông giống
+                    let cu = |v: &Vat| cung_dang(&n, v).map(|l| (l, v.ma));
+                    let x = vang.iter().filter_map(cu).chain(ra.iter().filter(|v| v.bam.che).filter_map(cu)).min_by(|a, b| a.0.total_cmp(&b.0));
+                    if let Some((_, ma)) = x {
+                        let x = vang.iter().chain(&ra).find(|v| v.ma == ma).unwrap();
+                        (n.so, n.ma, n.sinh, n.nho, n.chac) = (x.so, x.ma, x.sinh, x.nho.clone(), n.chac || x.chac);
+                        vang.retain(|v| v.ma != ma);
+                        ra.retain(|v| v.ma != ma);
+                    }
                 }
-                n.bam.theo(&gio);
+                n.bam.theo_xa(&gio);
                 n.dat(&hi);
-                if dien_tich(&n.giay).abs() > VUN {
+                // mẩu vụn, hay thứ không đứng trên lưới thì bỏ
+                if dien_tich(&n.giay).abs() > VUN && dung_tren_luoi(&n.v, &hi, luoi) {
                     ra.push(n);
                 }
             }
-            // tay thả ra ngoài hay mẩu tay còn sót: không đứng trên lưới thì bỏ
-            let luoi = (cc.luoi.cot as f64, cc.luoi.hang as f64);
-            ra.retain(|v| dung_tren_luoi(&v.v, &hi, luoi));
-            m.vat = ra;
-            m.cho = if ky { vec![] } else { cho.iter().zip(&vung).map(|(c, v)| *c && !(tim && *v)).collect() };
+            bo_trung(&mut ra);
+            (m.vat, m.vang) = (ra, vang);
+            m.cho = if ky { cho.iter().zip(&tay).map(|(c, t)| *c && *t).collect() } else { cho.iter().zip(&vung).map(|(c, v)| *c && !(tim && *v)).collect() };
             // còn tay động thì chỗ sót để lượt sau; yên cả rồi thì lượt khoanh kỹ lo
             if tim && cam::bay_gio() - m.yen_tu < YEN {
                 sot.iter().for_each(|p| m.cho[(p.1 as usize / O).min(bh - 1) * bw + (p.0 as usize / O).min(bw - 1)] = true);
             }
-            m.khac = false;
-            m.moc = Some(o);
-            m.ban = if ky { vec![] } else { ban };
-            if !co_hoi {
-                continue;
+            if ky {
+                m.ban = ban.iter().zip(&tay).map(|(b, t)| *b && *t).collect();
             }
-            m.ms = (cam::bay_gio() - t) * 1000.0;
-            m.tre = (cam::bay_gio() - luc) * 1000.0;
             m.lan += 1;
-            println!("Cam {}: {} viền, trễ {:.0} ms", cam.g.so, m.vat.len(), m.tre);
+            println!("Cam {}: {} viền sau khi khoanh lại, {:.0} ms", cam.g.so, m.vat.len(), (cam::bay_gio() - t) * 1000.0);
         }
         ghep(c);
+        ghi_nho(cam, t_ai)?;
     }
     Ok(())
 }
 
+fn tt_cam(c: &Cam, m: &Mat) -> Value {
+    json!({"so": c.g.so, "fps": m.fps.round(), "loi": m.loi.as_ref().or(m.loi_giay.as_ref()), "ms": m.ms.round(), "tre": m.tre.round(), "bam": m.tre_bam.round(), "lan": m.lan, "dong": cam::bay_gio() - m.yen_tu < YEN, "khac": m.khac,
+        "hi": m.hi.map(|h| h.to_vec()), "vat": m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+}
+
 fn trang_thai(c: &Chung) -> Value {
-    let gio = cam::bay_gio();
-    let cam: Vec<Value> = c.cam.iter().map(|c| {
-        let m = c.m.lock().unwrap();
-        json!({"so": c.g.so, "fps": m.fps.round(), "loi": m.loi.as_ref().or(m.loi_giay.as_ref()), "ms": m.ms.round(), "tre": m.tre.round(), "bam": m.tre_bam.round(), "lan": m.lan, "dong": gio - m.yen_tu < YEN, "khac": m.khac,
-            "hi": m.hi.map(|h| h.to_vec()), "vat": m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>()})
-    }).collect();
-    json!({"cam": cam, "vat": *c.ds.lock().unwrap()})
+    let cam: Vec<Value> = c.cam.iter().map(|c| tt_cam(c, &c.m.lock().unwrap())).collect();
+    json!({"cam": cam, "luoi": co_luoi(c), "vat": *c.ds.lock().unwrap()})
+}
+
+fn co_luoi(c: &Chung) -> [i32; 2] {
+    [c.cam[0].g.go.luoi.cot, c.cam[0].g.go.luoi.hang]
+}
+
+/// Ảnh nhỏ đi một nửa, cho trang web.
+fn nua_anh(a: &AnhYuv) -> AnhYuv {
+    // chỉ gửi phần camera đưa ra; ngoài đó là màu xám đều
+    let [x0, y0, rong, cao] = cam::NHANH;
+    let (w, h) = (rong / 2, cao / 2);
+    let mut r = AnhYuv { w, h, y: vec![0; w * h], uv: vec![0; w * h / 2] };
+    for (j, o) in r.y.chunks_exact_mut(w).enumerate() {
+        let (p, q) = (&a.y[(y0 + 2 * j) * a.w + x0..][..2 * w], &a.y[(y0 + 2 * j + 1) * a.w + x0..][..2 * w]);
+        o.iter_mut().zip(p.chunks_exact(2)).zip(q.chunks_exact(2)).for_each(|((o, p), q)| *o = ((p[0] as u16 + p[1] as u16 + q[0] as u16 + q[1] as u16 + 2) >> 2) as u8);
+    }
+    for (j, o) in r.uv.chunks_exact_mut(w).enumerate() {
+        let (p, q) = (&a.uv[(y0 / 2 + 2 * j) * a.w + x0..][..2 * w], &a.uv[(y0 / 2 + 2 * j + 1) * a.w + x0..][..2 * w]);
+        for ((o, p), q) in o.chunks_exact_mut(2).zip(p.chunks_exact(4)).zip(q.chunks_exact(4)) {
+            (0..2).for_each(|c| o[c] = ((p[c] as u16 + p[c + 2] as u16 + q[c] as u16 + q[c + 2] as u16 + 2) >> 2) as u8);
+        }
+    }
+    r
+}
+
+/// Còn bao nhiêu byte đã đưa cho hệ điều hành mà máy xem chưa nhận.
+fn con_don(s: &TcpStream) -> i32 {
+    let mut n = 0;
+    // SAFETY: ổ cắm còn mở, n đủ chỗ cho kết quả
+    unsafe { libc::ioctl(s.as_raw_fd(), libc::TIOCOUTQ, &mut n) };
+    n
+}
+
+/// Một dòng chung cho trang web. Mỗi gói: độ dài JSON, độ dài JPEG (4 byte mỗi số), rồi trạng thái của một camera và hình của nó. Viền là viền của đúng khung
+/// hình đó. Đường truyền chậm thì bỏ bớt khung chứ không để dồn lại.
+fn dong_hinh(c: &Chung, s: &mut TcpStream) -> std::io::Result<()> {
+    s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
+    let mut cu = vec![0; c.cam.len()];
+    while !DUNG.load(Ordering::Relaxed) {
+        let mut gui = false;
+        for (i, cam) in c.cam.iter().enumerate() {
+            if con_don(s) > DON_TOI_DA {
+                break;
+            }
+            let (stt, a, t) = {
+                let m = cam.m.lock().unwrap();
+                let Some(a) = m.anh.clone().filter(|_| m.stt != cu[i]) else { continue };
+                (m.stt, a, tt_cam(cam, &m))
+            };
+            cu[i] = stt;
+            let hinh = {
+                let mut n = cam.nen.lock().unwrap();
+                if n.0 != stt {
+                    let d = n.2.jpeg(&nua_anh(&a));
+                    (n.0, n.1) = (stt, Arc::new(d));
+                }
+                n.1.clone()
+            };
+            let j = json!({"i": i, "cam": t, "luoi": co_luoi(c), "vat": *c.ds.lock().unwrap()}).to_string();
+            let mut g = Vec::with_capacity(8 + j.len() + hinh.len());
+            g.extend_from_slice(&(j.len() as u32).to_le_bytes());
+            g.extend_from_slice(&(hinh.len() as u32).to_le_bytes());
+            g.extend_from_slice(j.as_bytes());
+            g.extend_from_slice(&hinh);
+            s.write_all(&g)?;
+            gui = true;
+        }
+        if !gui {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    Ok(())
 }
 
 fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
@@ -1103,6 +1797,7 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
     match duong.as_str() {
         "/" => tra("200 OK", "text/html; charset=utf-8", include_bytes!("../web/vien.html")),
         "/vien.json" => tra("200 OK", "application/json", trang_thai(c).to_string().as_bytes()),
+        "/dong" => dong_hinh(c, &mut s),
         "/luong0" | "/luong1" | "/anh0.jpg" | "/anh1.jpg" => {
             let i = duong.contains('1') as usize;
             let Some(cam) = c.cam.get(i) else { return tra("404 Not Found", "text/plain", b"") };
@@ -1110,7 +1805,7 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
             if duong.ends_with("jpg") {
                 let (a, v) = {
                     let m = cam.m.lock().unwrap();
-                    (m.anh.clone(), m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>())
+                    (m.anh.clone(), m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>())
                 };
                 return match a {
                     // viền của đúng khung hình này, để xem nó có dính vào vật không
@@ -1125,7 +1820,7 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
                     let m = cam.m.lock().unwrap();
                     (m.stt, m.anh.clone())
                 };
-                if let Some(a) = a.filter(|_| stt != cu) {
+                if let Some(a) = a.filter(|_| stt != cu && con_don(&s) < 3 * DON_TOI_DA) {
                     cu = stt;
                     let j = n.jpeg(&a);
                     s.write_all(format!("Content-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", j.len()).as_bytes())?;
@@ -1143,8 +1838,12 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
 fn main() {
     let r = (|| -> Result<(), String> {
         let goc: PathBuf = [std::env::current_dir().ok(), std::env::current_exe().ok()].iter().flatten().flat_map(|p| p.ancestors()).find(|p| p.join("du_lieu/hai_cam.json").exists()).ok_or("Chạy trong thư mục toa_do_tam_go")?.into();
+        let nhom = |n: usize, bac: i32| rayon::ThreadPoolBuilder::new().num_threads(n).start_handler(move |_| nhuong(bac)).build().map_err(|e| e.to_string());
+        rayon::ThreadPoolBuilder::new().start_handler(|_| nhuong(5)).build_global().map_err(|e| e.to_string())?;
+        let k = cam::NHANH.map(|v| v as f64);
+        let _ = tam_go::giay::KHUNG_THAT.set([k[0], k[1], k[0] + k[2], k[1] + k[3]]);
         let h = HaiCam::doc(&goc.join("du_lieu"))?;
-        let c = Arc::new(Chung { ghi: goc.join("du_lieu/rieng"), cam: h.cam.into_iter().map(|g| Cam { g, m: Mutex::default() }).collect(), ds: Mutex::default(), nho: Mutex::default() });
+        let c = Arc::new(Chung { ghi: goc.join("du_lieu/rieng"), cam: h.cam.into_iter().map(|g| Cam { g, m: Mutex::default(), nen: Mutex::new((0, Arc::default(), nen::BoNen::moi(78))) }).collect(), ds: Mutex::default(), nho: Mutex::default(), cap: Mutex::default(), tho: nhom(3, 8)?, hinh: nhom(5, 0)? });
         unsafe {
             for s in [libc::SIGINT, libc::SIGTERM] {
                 libc::signal(s, bao_dung as extern "C" fn(i32) as libc::sighandler_t);
@@ -1160,7 +1859,7 @@ fn main() {
         std::thread::scope(|s| {
             for i in 0..c.cam.len() {
                 let c = &c;
-                s.spawn(move || luong_cam(c, &c.cam[i]));
+                s.spawn(move || c.hinh.install(|| luong_cam(c, &c.cam[i])));
             }
             let k = match khoanh::Khoanh::mo(&goc.join("du_lieu/mang")) {
                 Ok(k) => Mutex::new(k),
@@ -1169,9 +1868,16 @@ fn main() {
                     return Err(e);
                 }
             };
-            let k = &k;
+            let t = match edgetam::EdgeTam::mo(&goc.join("du_lieu/mang"), cam::NHANH) {
+                Ok(t) => t,
+                Err(e) => {
+                    DUNG.store(true, Ordering::SeqCst);
+                    return Err(e);
+                }
+            };
+            let (k, t) = (&k, &t);
             std::thread::scope(|s| {
-                let l: Vec<_> = c.cam.iter().map(|m| { let c = &c; s.spawn(move || { let r = luong_ai(c, m, k); DUNG.store(true, Ordering::SeqCst); r }) }).collect();
+                let l: Vec<_> = c.cam.iter().map(|m| { let c = &c; s.spawn(move || { let r = luong_ai(c, m, k, t); DUNG.store(true, Ordering::SeqCst); r }) }).collect();
                 l.into_iter().map(|l| l.join().unwrap_or(Err("luồng AI hỏng".into()))).collect::<Result<Vec<_>, _>>().map(|_| ())
             })
         })

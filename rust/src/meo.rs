@@ -107,24 +107,27 @@ impl Bang {
     }
 
     /// Lấy mẫu nội suy. C: số lớp màu xen kẽ của nguồn (1: Y; 2: UV). nen: số điền vào chỗ ngoài ảnh gốc, None là lặp lại pixel sát mép.
-    fn lay<const C: usize>(&self, a: Lop, ra: &mut [u8], nen: Option<u8>) {
+    fn lay<const C: usize>(&self, a: Lop, ra: &mut [u8], nen: Option<u8>, chi: [usize; 4]) {
         ra.par_chunks_mut(self.w * C * 32).enumerate().for_each(|(k, ra)| {
             for (j, o) in ra.chunks_mut(self.w * C).enumerate() {
-                self.hang::<C>(a, k * 32 + j, o, nen);
+                let y = k * 32 + j;
+                if (chi[1]..chi[3]).contains(&y) {
+                    self.hang::<C>(a, y, o, nen, chi[0] / O..chi[2].div_ceil(O));
+                }
             }
         });
         debug_assert_eq!(ra.len(), self.w * self.h * C);
     }
 
     #[inline]
-    fn hang<const C: usize>(&self, a: Lop, y: usize, o: &mut [u8], nen: Option<u8>) {
+    fn hang<const C: usize>(&self, a: Lop, y: usize, o: &mut [u8], nen: Option<u8>, cot: std::ops::Range<usize>) {
         let (jy, ty) = (y / O, (y % O) as i32);
         let (t, d) = (&self.nut[jy * self.nx..], &self.nut[(jy + 1) * self.nx..]);
         let giua = |i: usize| (t[i].0 + (d[i].0 - t[i].0) / O as i32 * ty, t[i].1 + (d[i].1 - t[i].1) / O as i32 * ty);
         // chỗ nào chắc chắn nằm trong ảnh thì khỏi kiểm tra từng pixel
         let trong = |p: (i32, i32)| p.0 >= 0 && p.1 >= 0 && (p.0 >> 16) < a.w as i32 - 1 && (p.1 >> 16) < a.h as i32 - 1;
-        let mut p = giua(0);
-        for (i, o) in o.chunks_mut(O * C).enumerate() {
+        let mut p = giua(cot.start);
+        for (i, o) in o.chunks_mut(O * C).enumerate().take(cot.end).skip(cot.start) {
             let q = giua(i + 1);
             let (dx, dy) = ((q.0 - p.0) / O as i32, (q.1 - p.1) / O as i32);
             let chac = trong(p) && trong(q);
@@ -168,6 +171,8 @@ pub struct KhuMeo {
     y: Bang,
     uv: Bang,
     lap: bool,
+    /// Camera chỉ đưa phần này của ảnh (x0, y0, x1, y1): ngoài đó là màu xám đều, ảnh dùng lại thì khỏi tô lại
+    chi: Option<[usize; 4]>,
 }
 
 impl KhuMeo {
@@ -176,7 +181,7 @@ impl KhuMeo {
         assert!(x0 % 2 == 0 && y0 % 2 == 0 && w % 2 == 0 && h % 2 == 0, "khung phải chẵn");
         let (a, b) = (x0 as f64, y0 as f64);
         KhuMeo {
-            x0, y0, w, h, lap: false,
+            x0, y0, w, h, lap: false, chi: None,
             y: Bang::moi(w, h, |u, v| lam_meo(k, d, u + a, v + b)),
             // pixel màu (i, j) nằm giữa bốn pixel sáng, ở (2i + 0,5; 2j + 0,5)
             uv: Bang::moi(w / 2, h / 2, |u, v| {
@@ -191,16 +196,29 @@ impl KhuMeo {
         KhuMeo { lap: true, ..self }
     }
 
+    /// Camera chỉ đưa phần ảnh gốc bắt đầu từ (x, y), cỡ w x h, đều chẵn.
+    pub fn cat(mut self, [x, y, w, h]: [usize; 4]) -> KhuMeo {
+        // khử méo xê dịch mép vài pixel
+        self.chi = Some([x.saturating_sub(32) / 32 * 32, y.saturating_sub(32) / 32 * 32, (x + w + 32).min(self.w), (y + h + 32).min(self.h)]);
+        for (b, k) in [(&mut self.y, 65536), (&mut self.uv, 32768)] {
+            b.nut.iter_mut().for_each(|n| *n = (n.0 - x as i32 * k, n.1 - y as i32 * k));
+        }
+        self
+    }
+
     pub fn y(&self, y: Lop, ra: &mut Vec<u8>) {
+        let het = [0, 0, self.w, self.h];
+        let chi = self.chi.filter(|_| ra.len() == self.w * self.h).unwrap_or(het);
         ra.resize(self.w * self.h, 0);
-        self.y.lay::<1>(y, ra, (!self.lap).then_some(16));
+        self.y.lay::<1>(y, ra, (!self.lap).then_some(if self.chi.is_some() { 110 } else { 16 }), chi);
     }
 
     pub fn ca(&self, y: Lop, uv: Lop, ra: &mut AnhYuv) {
         (ra.w, ra.h) = (self.w, self.h);
         self.y(y, &mut ra.y);
+        let chi = self.chi.filter(|_| ra.uv.len() == self.w * self.h / 2).unwrap_or([0, 0, self.w, self.h]).map(|v| v / 2);
         ra.uv.resize(self.w * self.h / 2, 0);
-        self.uv.lay::<2>(uv, &mut ra.uv, (!self.lap).then_some(128));
+        self.uv.lay::<2>(uv, &mut ra.uv, (!self.lap).then_some(128), chi);
     }
 }
 
