@@ -6,6 +6,7 @@ mod mang;
 mod nan;
 mod nen;
 mod edgetam;
+mod yolo;
 
 use cam::Nguon;
 use rayon::prelude::*;
@@ -38,6 +39,12 @@ extern "C" fn bao_dung(_: i32) {
 
 /// Nắn ảnh trên GPU hay CPU. Lúc đang chạy, `kill -USR1` thì đổi qua lại để so hai cách trên cùng một cảnh. Mở với TAM_GO_NAN=cpu thì bắt đầu bằng CPU.
 static NAN_GPU: AtomicBool = AtomicBool::new(true);
+/// Con AI khoanh vật: YOLO, hay SAM như trước (mở với TAM_GO_KHOANH=sam). Chỉ nạp con đang dùng.
+enum May {
+    Sam(Mutex<khoanh::Khoanh>),
+    Yolo(Mutex<yolo::Yolo>),
+}
+
 /// Có dùng EdgeTAM không. Tắt thì viền chỉ dời theo bộ bám, vật nằm yên lại mới được khoanh lại (tay máy chỉ gắp vật nằm yên). Đổi lúc đang chạy: kill -USR2.
 /// Mở với TAM_GO_TAM=0 thì không nạp nó luôn, đỡ bộ nhớ.
 static TAM: AtomicBool = AtomicBool::new(true);
@@ -82,6 +89,8 @@ const QUANH_VACH: f64 = 1.6;
 const XEN_GIAY: f64 = 0.08;
 /// Hai lần tìm vật mới cách nhau ít nhất chừng này giây khi còn có thứ đang động
 const NHIP_TIM: f64 = 0.6;
+/// YOLO nhìn một lần chỉ vài chục ms nên tìm được dày hơn
+const NHIP_TIM_YOLO: f64 = 0.2;
 /// Vật rời chỗ mà chưa thấy lại thì còn nhớ nó chừng này giây, để lúc hiện ra thì nhận đúng số
 const NHO_VANG: f64 = 30.0;
 /// Giấy trên ảnh dời chỗ đã đo quá chừng này pixel thì mẫu và ảnh giấy trống hôm đó không còn đúng: dựng lại cho chỗ mới
@@ -133,6 +142,8 @@ struct Vat {
     mo: bool,
     /// Màu trung bình trong lòng vật: Y, U, V
     mau: [f32; 3],
+    /// Tên, khi con AI khoanh biết tên
+    ten: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -220,7 +231,7 @@ impl Mat {
 impl Vat {
     fn moi(goc: Da, tin: f32, q: &Nho, a: &Arc<AnhYuv>, hi: &M3) -> Vat {
         static MA: AtomicU64 = AtomicU64::new(1);
-        Vat { ma: MA.fetch_add(1, Ordering::Relaxed), so: 0, v: goc.clone(), bam: Bam::moi(&goc, q, hi), mau: mau(a, &goc), goc, tin, giay: vec![], nho: None, can_nho: Some(a.clone()), vang: None, neo: The::default(), chac: false, sinh: cam::bay_gio(), mo: false }
+        Vat { ma: MA.fetch_add(1, Ordering::Relaxed), so: 0, v: goc.clone(), bam: Bam::moi(&goc, q, hi), mau: mau(a, &goc), goc, tin, giay: vec![], nho: None, can_nho: Some(a.clone()), vang: None, neo: The::default(), chac: false, sinh: cam::bay_gio(), mo: false, ten: None }
     }
 
     /// Vẫn nằm đúng chỗ AI thấy rõ nó lần gần nhất, và bộ bám còn thấy gần đủ mép.
@@ -911,6 +922,25 @@ fn manh(t: &TraLoi, (x, y): (f64, f64)) -> Option<(Vec<bool>, usize)> {
     let (nh, vg) = danh_so(&t.m.iter().map(|v| (*v > 0.0) as u8).collect::<Vec<_>>(), n, n, false);
     let s = *nh.get(j * n + i)?;
     (s > 0).then(|| (nh.iter().map(|v| *v == s).collect(), vg[s as usize - 1].n))
+}
+
+/// Một lượt YOLO: cả bàn một lần, chỉ lấy vật có dính vào chỗ cần xem và chưa có trong `san`.
+fn khoanh_yolo(k: &Mutex<yolo::Yolo>, a: &AnhYuv, san: &[Da], can: &[bool]) -> Result<Vec<(Da, f32, bool, Option<&'static str>)>, String> {
+    let t0 = cam::bay_gio();
+    let thay = k.lock().unwrap().nhin(a)?;
+    let t1 = cam::bay_gio();
+    let bw = RONG / O;
+    let ra: Vec<_> = thay.iter().filter_map(|v| {
+        let (x0, y0) = (v.hop[0] as usize / 2 * 2, v.hop[1] as usize / 2 * 2);
+        let (w, h) = ((v.hop[2] as usize + 1).saturating_sub(x0) / 2, (v.hop[3] as usize + 1).saturating_sub(y0) / 2);
+        let m: Vec<u8> = (0..w * h).map(|q| (v.t.tai((x0 + 2 * (q % w)) as f64, (y0 + 2 * (q / w)) as f64) > 0.0) as u8).collect();
+        let d = vien_lon(&m, w, h, x0, y0)?;
+        let dinh = d.iter().any(|p| can[(p.1.max(0.0) as usize / O).min(CAO / O - 1) * bw + (p.0.max(0.0) as usize / O).min(bw - 1)]);
+        let co = san.iter().any(|s| { let (g, a, b) = chong(&d, s); g > 0.5 * (a + b - g) });
+        (dinh && !co && dien_tich(&d).abs() > 150.0).then_some((d, v.tin, false, Some(yolo::TEN[v.lop])))
+    }).collect();
+    println!("  YOLO: thấy {}, lấy {}, nhìn {:.0} ms, tất cả {:.0} ms", thay.len(), ra.len(), (t1 - t0) * 1e3, (cam::bay_gio() - t0) * 1e3);
+    Ok(ra)
 }
 
 /// giu: viền của những vật không đổi, khỏi hỏi. xet: chỗ này của ảnh có cần xem lại không.
@@ -1620,7 +1650,7 @@ fn tinh_ds(c: &Chung) {
 }
 
 /// Mỗi camera một luồng, dùng chung GPU: lúc camera này so giấy hay lọc kết quả thì camera kia hỏi AI.
-fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>, t_ai: Option<&edgetam::EdgeTam>) -> Result<(), String> {
+fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> Result<(), String> {
     let co_tam = t_ai;
     let (bw, bh) = (RONG / O, CAO / O);
     let thu = c.cam.iter().position(|x| std::ptr::eq(x, cam)).unwrap_or(0);
@@ -1648,7 +1678,7 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>, t_ai: Option<&edget
             let co_cho = m.cho.iter().any(|b| *b);
             let yen_o = if co_cho { yen_o(&m.dong_o, m.luc) } else { vec![] };
             // chỗ nào vừa yên thì tìm nhanh vật ở đó ngay, dù chỗ khác còn động. Yên hết rồi mới khoanh kỹ
-            let tim = m.moc.is_some() && (cam::bay_gio() - m.yen_tu > YEN || m.luc - lan_tim > NHIP_TIM) && m.cho.iter().zip(&yen_o).zip(&m.tay).any(|((a, b), t)| *a && *b && !*t);
+            let tim = m.moc.is_some() && (cam::bay_gio() - m.yen_tu > YEN || m.luc - lan_tim > if matches!(k, May::Yolo(_)) { NHIP_TIM_YOLO } else { NHIP_TIM }) && m.cho.iter().zip(&yen_o).zip(&m.tay).any(|((a, b), t)| *a && *b && !*t);
             // chỗ có tay thì để đó, tay rút ra mới khoanh
             let ho = |v: &[bool]| v.iter().zip(&m.tay).any(|(b, t)| *b && !*t);
             let ky = yen && !ho(&m.cho) && (m.khac || ho(&m.ban));
@@ -1842,15 +1872,21 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>, t_ai: Option<&edget
         let vs: Vec<Da> = (0..nay.len()).filter(|i| !xem_lai[*i] && !mat(*i)).map(|i| nay[i].v.clone()).collect();
         // có gì động lại, ở camera nào cũng vậy, thì bỏ dở việc khoanh kỹ mà theo ngay
         let thoi = || c.cam.iter().any(|c| c.m.try_lock().is_ok_and(|m| dang_dong(&m)));
-        let Some((mut moi, sot)) = khoanh_het(k, &a, cc, luoi_giay, &vs, &can, !ky, thoi)? else { continue };
+        let (mut moi, sot): (Vec<(Da, f32, bool, Option<&'static str>)>, Vec<(f64, f64)>) = match k {
+            May::Yolo(k) => (khoanh_yolo(k, &a, &vs, &can)?, vec![]),
+            May::Sam(k) => {
+                let Some((v, sot)) = khoanh_het(k, &a, cc, luoi_giay, &vs, &can, !ky, thoi)? else { continue };
+                (v.into_iter().map(|(v, tin, mo)| (v, tin, mo, None)).collect(), sot)
+            }
+        };
         {
             // mẩu lớn xét trước: nó nhận lại số của vật cũ
             moi.sort_by(|a, b| dien_tich(&b.0).abs().total_cmp(&dien_tich(&a.0).abs()));
             // mảng lớn mà mờ: vật trong suốt đã biết thì nhận, không thì có thể chỉ là bóng tay trên giấy
-            let moi: Vec<(Vat, bool)> = moi.into_iter().map(|(v, tin, mo)| {
+            let moi: Vec<(Vat, bool)> = moi.into_iter().map(|(v, tin, mo, ten)| {
                 let mut v = Vat::moi(v, tin, &q, &a, &hi);
                 v.dat(&hi);
-                (v.mo, v.chac) = (mo, ky);
+                (v.mo, v.chac, v.ten) = (mo, ky, ten);
                 let la = mo && dien_tich(&v.giay).abs() > 20.0 && !dang(&v).is_some_and(|d| c.nho.lock().unwrap().quen(thu, d));
                 (v, la)
             }).collect();
@@ -1960,7 +1996,7 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &Mutex<khoanh::Khoanh>, t_ai: Option<&edget
 fn tt_cam(c: &Cam, m: &Mat) -> Value {
     json!({"so": c.g.so, "fps": m.fps.round(), "loi": m.loi.as_ref().or(m.loi_giay.as_ref()), "ms": m.ms.round(), "tre": m.tre.round(), "bam": m.tre_bam.round(), "lan": m.lan, "dong": cam::bay_gio() - m.yen_tu < YEN, "khac": m.khac,
         "toi": c.toi.load(Ordering::Relaxed), "toi_som": c.toi_som.load(Ordering::Relaxed), "nan": if m.nan_gpu { "gpu" } else { "cpu" }, "nhip": m.nhip.iter().map(|n| json!({"cach": n.cach, "tre": n.tre})).collect::<Vec<_>>(),
-        "hi": m.hi.map(|h| h.to_vec()), "vat": m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>()})
+        "hi": m.hi.map(|h| h.to_vec()), "vat": m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "ten": v.ten, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>()})
 }
 
 fn trang_thai(c: &Chung) -> Value {
@@ -2065,7 +2101,7 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
             if duong.ends_with("jpg") {
                 let (stt, a, v) = {
                     let m = cam.m.lock().unwrap();
-                    (m.stt, m.anh.clone(), m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>())
+                    (m.stt, m.anh.clone(), m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "ten": v.ten, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>())
                 };
                 let Some(a) = a else { return tra("503 Service Unavailable", "text/plain", b"") };
                 let hinh = {
@@ -2141,8 +2177,10 @@ fn main() {
                 s.spawn(move || c.hinh.install(|| luong_cam(&c.cam[i], ra)));
                 s.spawn(move || c.hinh.install(|| luong_bam(c, &c.cam[i], vao)));
             }
-            let k = match khoanh::Khoanh::mo(&goc.join("du_lieu/mang")) {
-                Ok(k) => Mutex::new(k),
+            let mang = goc.join("du_lieu/mang");
+            let k = if std::env::var("TAM_GO_KHOANH").is_ok_and(|v| v == "sam") { khoanh::Khoanh::mo(&mang).map(|k| May::Sam(Mutex::new(k))) } else { yolo::Yolo::mo(&mang).map(|k| May::Yolo(Mutex::new(k))) };
+            let k = match k {
+                Ok(k) => k,
                 Err(e) => {
                     DUNG.store(true, Ordering::SeqCst);
                     return Err(e);
@@ -2170,6 +2208,22 @@ fn main() {
 
 #[cfg(test)]
 mod thu {
+    /// So với bản Python: YOLO_THU=<tệp NV12 dải đủ, RONG x CAO>. In lớp, điểm, viền.
+    #[test]
+    #[ignore]
+    fn yolo_tren_hinh() {
+        let muc = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../du_lieu/mang"));
+        let k = std::sync::Mutex::new(super::yolo::Yolo::mo(&muc).unwrap());
+        for t in std::env::var("YOLO_THU").unwrap().split(',') {
+            let d = std::fs::read(t).unwrap();
+            let (y, uv) = d.split_at(super::RONG * super::CAO);
+            let a = super::AnhYuv { w: super::RONG, h: super::CAO, y: y.to_vec(), uv: uv.to_vec() };
+            let can = vec![true; super::RONG / super::O * (super::CAO / super::O)];
+            let r = super::khoanh_yolo(&k, &a, &[], &can).unwrap();
+            println!("KQ {}", serde_json::json!({"tep": t, "vat": r.iter().map(|v| serde_json::json!({"ten": v.3, "tin": v.1, "v": v.0})).collect::<Vec<_>>()}));
+        }
+    }
+
     use super::*;
 
     fn o(x0: f64, y0: f64, x1: f64, y1: f64) -> Da {
