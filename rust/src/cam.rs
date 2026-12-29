@@ -6,6 +6,7 @@ use gstreamer_video as gst_video;
 use gstreamer_video::prelude::*;
 use std::io::Read;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tam_go::hinh_hoc::M3;
 use tam_go::meo::Lop;
@@ -68,6 +69,16 @@ impl Ong {
         Ok(Ong { ong, ra })
     }
 
+    /// Đếm vào `dem` mọi khung camera đưa tới, kể cả khung bị khung sau đè mất trước khi có ai lấy.
+    fn dem_toi(&self, dem: Arc<AtomicU64>) {
+        if let Some(p) = self.ra.static_pad("sink") {
+            p.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+                dem.fetch_add(1, Ordering::Relaxed);
+                gst::PadProbeReturn::Ok
+            });
+        }
+    }
+
     /// thoi: lấy lúc chụp theo dấu thời gian của khung (camera), không thì lấy lúc nhận được.
     fn lay(&self, thoi: bool, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
         let Some(m) = self.ra.try_pull_sample(gst::ClockTime::from_seconds(5)) else {
@@ -112,15 +123,17 @@ pub struct CamCsi {
     pub fps: i32,
     co: (usize, usize),
     ong: Option<Ong>,
+    /// Số khung camera đã đưa tới từ lúc mở máy
+    pub toi: Arc<AtomicU64>,
 }
 
 impl CamCsi {
     pub fn moi(so: i32, fps: i32) -> CamCsi {
-        CamCsi { so, fps, co: (RONG, CAO), ong: None }
+        CamCsi { so, fps, co: (RONG, CAO), ong: None, toi: Arc::default() }
     }
 
     pub fn nhanh(so: i32) -> CamCsi {
-        CamCsi { so, fps: 60, co: (NHANH[2], NHANH[3]), ong: None }
+        CamCsi { so, fps: 60, co: (NHANH[2], NHANH[3]), ong: None, toi: Arc::default() }
     }
 }
 
@@ -134,6 +147,7 @@ impl Nguon for CamCsi {
              nvvidconv ! video/x-raw,format=NV12 ! appsink name=ra max-buffers=1 drop=true sync=false",
             self.so, self.co.0, self.co.1, self.fps
         ))?);
+        self.ong.iter().for_each(|o| o.dem_toi(self.toi.clone()));
         Ok(None)
     }
 

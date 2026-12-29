@@ -48,54 +48,196 @@ pub struct Nho {
     huong: OnceLock<[Vec<Huong>; 2]>,
 }
 
+/// Trung bình bốn điểm ở góc mỗi khối 4 x 4 của lớp sáng: hai hàng p, q cách nhau hai hàng. Trả về đã làm được mấy điểm.
+#[cfg(target_arch = "aarch64")]
+fn thu_y(p: &[u8], q: &[u8], o: &mut [u8]) -> usize {
+    use std::arch::aarch64::*;
+    let n = o.len().min(p.len() / 4).min(q.len() / 4) / 16 * 16;
+    for i in (0..n).step_by(16) {
+        // SAFETY: i + 16 <= n, nên đọc 64 byte ở p, q và ghi 16 byte ở o đều nằm trong
+        unsafe {
+            let (a, b) = (vld4q_u8(p.as_ptr().add(4 * i)), vld4q_u8(q.as_ptr().add(4 * i)));
+            let d = vaddq_u16(vaddl_u8(vget_low_u8(a.0), vget_low_u8(a.2)), vaddl_u8(vget_low_u8(b.0), vget_low_u8(b.2)));
+            let c = vaddq_u16(vaddl_high_u8(a.0, a.2), vaddl_high_u8(b.0, b.2));
+            vst1q_u8(o.as_mut_ptr().add(i), vcombine_u8(vrshrn_n_u16::<2>(d), vrshrn_n_u16::<2>(c)));
+        }
+    }
+    n
+}
+
+/// Như `thu_y` cho lớp màu: hai hàng p, q liền nhau, mỗi điểm ra gộp hai cặp U V của mỗi hàng.
+#[cfg(target_arch = "aarch64")]
+fn thu_uv(p: &[u8], q: &[u8], o: &mut [[u8; 2]]) -> usize {
+    use std::arch::aarch64::*;
+    let n = o.len().min(p.len() / 4).min(q.len() / 4) / 16 * 16;
+    for i in (0..n).step_by(16) {
+        // SAFETY: như thu_y; mỗi điểm của o là 2 byte liền nhau
+        unsafe {
+            let (a, b) = (vld4q_u8(p.as_ptr().add(4 * i)), vld4q_u8(q.as_ptr().add(4 * i)));
+            let g = |a0, a1, b0, b1| {
+                let d = vaddq_u16(vaddl_u8(vget_low_u8(a0), vget_low_u8(a1)), vaddl_u8(vget_low_u8(b0), vget_low_u8(b1)));
+                let c = vaddq_u16(vaddl_high_u8(a0, a1), vaddl_high_u8(b0, b1));
+                vcombine_u8(vrshrn_n_u16::<2>(d), vrshrn_n_u16::<2>(c))
+            };
+            vst2q_u8(o.as_mut_ptr().add(i) as *mut u8, uint8x16x2_t(g(a.0, a.2, b.0, b.2), g(a.1, a.3, b.1, b.3)));
+        }
+    }
+    n
+}
+
+/// Hướng mép của một đoạn hàng: tren, duoi là hàng trên và dưới, trai, phai là hàng này lệch một điểm. Trả về đã làm được mấy điểm.
+#[cfg(target_arch = "aarch64")]
+fn huong_hang(tren: &[f32], duoi: &[f32], trai: &[f32], phai: &[f32], r: &mut [Huong]) -> usize {
+    use std::arch::aarch64::*;
+    let n = r.len().min(tren.len()).min(duoi.len()).min(trai.len()).min(phai.len()) / 8 * 8;
+    for i in (0..n).step_by(8) {
+        // SAFETY: i + 8 <= n, nên đọc 8 số ở mỗi hàng và ghi 24 byte ở r đều nằm trong
+        unsafe {
+            let g = |i: usize| {
+                let x = vsubq_f32(vld1q_f32(phai.as_ptr().add(i)), vld1q_f32(trai.as_ptr().add(i)));
+                let y = vsubq_f32(vld1q_f32(duoi.as_ptr().add(i)), vld1q_f32(tren.as_ptr().add(i)));
+                let d = vsqrtq_f32(vaddq_f32(vmulq_f32(x, x), vmulq_f32(y, y)));
+                let ro = vcgtq_f32(d, vdupq_n_f32(RO_TIM));
+                let k = vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(vdivq_f32(vdupq_n_f32(100.0), d)), ro));
+                let z = vminq_f32(vmulq_n_f32(d, 0.5), vdupq_n_f32(127.0));
+                [vmulq_f32(x, k), vmulq_f32(y, k), z].map(|v| vmovn_s32(vcvtq_s32_f32(v)))
+            };
+            let (a, b) = (g(i), g(i + 4));
+            let c = |k: usize| vmovn_s16(vcombine_s16(a[k], b[k]));
+            vst3_s8(r.as_mut_ptr().add(i) as *mut i8, int8x8x3_t(c(0), c(1), c(2)));
+        }
+    }
+    n
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn thu_y(_: &[u8], _: &[u8], _: &mut [u8]) -> usize {
+    0
+}
+#[cfg(not(target_arch = "aarch64"))]
+fn thu_uv(_: &[u8], _: &[u8], _: &mut [[u8; 2]]) -> usize {
+    0
+}
+#[cfg(not(target_arch = "aarch64"))]
+fn huong_hang(_: &[f32], _: &[f32], _: &[f32], _: &[f32], _: &mut [Huong]) -> usize {
+    0
+}
+
+thread_local! {
+    /// Chỗ làm nháp của `huong`: xin mới cho từng khung thì tốn hơn cả phép tính
+    static NHAP: std::cell::RefCell<[Vec<f32>; 3]> = const { std::cell::RefCell::new([vec![], vec![], vec![]]) };
+}
+
 impl Nho {
     pub fn moi(a: &AnhYuv) -> Nho {
         let (mut y, mut uv) = (vec![0u8; W * H], vec![[0u8; 2]; W * H]);
         for (j, (o, m)) in y.chunks_exact_mut(W).zip(uv.chunks_exact_mut(W)).enumerate() {
             let h: [&[u8]; 2] = [0, 2].map(|d| &a.y[(j * Q + d) * a.w..][..W * Q]);
-            for (i, o) in o.iter_mut().enumerate() {
-                *o = ((h[0][i * Q] as u16 + h[0][i * Q + 2] as u16 + h[1][i * Q] as u16 + h[1][i * Q + 2] as u16 + 2) / 4) as u8;
+            for i in thu_y(h[0], h[1], o)..W {
+                o[i] = ((h[0][i * Q] as u16 + h[0][i * Q + 2] as u16 + h[1][i * Q] as u16 + h[1][i * Q + 2] as u16 + 2) / 4) as u8;
             }
             let t: [&[u8]; 2] = [0, 1].map(|d| &a.uv[(j * 2 + d) * a.w..][..W * Q]);
-            for (i, m) in m.iter_mut().enumerate() {
-                *m = std::array::from_fn(|c| ((t[0][i * 4 + c] as u16 + t[0][i * 4 + 2 + c] as u16 + t[1][i * 4 + c] as u16 + t[1][i * 4 + 2 + c] as u16 + 2) / 4) as u8);
+            for i in thu_uv(t[0], t[1], m)..W {
+                m[i] = std::array::from_fn(|c| ((t[0][i * 4 + c] as u16 + t[0][i * 4 + 2 + c] as u16 + t[1][i * 4 + c] as u16 + t[1][i * 4 + 2 + c] as u16 + 2) / 4) as u8);
             }
         }
         Nho { y, uv, huong: OnceLock::new() }
     }
 
+    /// Tính sẵn hướng của các mép, để luồng khác lấy là có.
+    pub fn san(&self) {
+        self.huong();
+    }
+
+    /// Đã có ai cần tới hướng của các mép ở khung này chưa.
+    pub fn da_can(&self) -> bool {
+        self.huong.get().is_some()
+    }
+
+    /// Phần ảnh có hình: hàng j0..j1, cột i0..i1. Ngoài đó mọi điểm bằng nhau (camera chỉ đưa phần giữa khung), nên không có mép nào.
+    fn co_hinh(&self) -> (usize, usize, usize, usize) {
+        let n = self.y[0];
+        let khac = |h: &[u8]| h.iter().fold(0u8, |s, v| s | (*v ^ n)) != 0;
+        let hang = |j: &usize| khac(&self.y[j * W..][..W]);
+        let (Some(j0), Some(j1)) = ((0..H).find(hang), (0..H).rev().find(hang)) else { return (0, 0, 0, 0) };
+        let mut gop = [0u8; W];
+        self.y[j0 * W..(j1 + 1) * W].chunks_exact(W).for_each(|h| gop.iter_mut().zip(h).for_each(|(g, v)| *g |= *v ^ n));
+        let (i0, i1) = (gop.iter().position(|g| *g != 0).unwrap_or(0), gop.iter().rposition(|g| *g != 0).unwrap_or(W - 1));
+        (j0, j1 + 1, i0, i1 + 1)
+    }
+
     fn huong(&self) -> &[Vec<Huong>; 2] {
-        self.huong.get_or_init(|| {
-            let net = nhoe(&self.y.iter().map(|v| *v as f32).collect::<Vec<_>>());
-            let mo = nhoe(&nhoe(&nhoe(&net)));
-            [&net, &mo].map(|b| {
-                let mut r = vec![[0i8; 3]; W * H];
-                for j in 1..H - 1 {
-                    let (tren, giua, duoi) = (&b[(j - 1) * W..][..W], &b[j * W..][..W], &b[(j + 1) * W..][..W]);
-                    for (i, r) in r[j * W + 1..(j + 1) * W - 1].iter_mut().enumerate() {
-                        let (x, y) = (giua[i + 2] - giua[i], duoi[i + 1] - tren[i + 1]);
-                        let d = (x * x + y * y).sqrt();
-                        let k = if d > RO_TIM { 100.0 / d } else { 0.0 };
-                        *r = [(x * k) as i8, (y * k) as i8, (d * 0.5).min(127.0) as i8];
-                    }
-                }
-                r
-            })
-        })
+        self.huong.get_or_init(|| NHAP.with_borrow_mut(|[a, b, t]| {
+            let (j0, j1, i0, i1) = self.co_hinh();
+            // bốn lần làm nhoè, mỗi lần lan ra một điểm; so hai bên thêm một điểm; và hàng cột ngoài cùng của khung thì `huong_cua` bỏ qua
+            let k = [j0.saturating_sub(6), (j1 + 6).min(H), i0.saturating_sub(6), (i1 + 6).min(W)];
+            for v in [&mut *a, &mut *b, &mut *t] {
+                v.resize(W * H, 0.0);
+            }
+            for j in k[0]..k[1] {
+                a[j * W + k[2]..j * W + k[3]].iter_mut().zip(&self.y[j * W + k[2]..]).for_each(|(o, v)| *o = *v as f32);
+            }
+            nhoe_vao(a, t, b, k);
+            let net = huong_cua(b, k);
+            nhoe_vao(b, t, a, k);
+            nhoe_vao(a, t, b, k);
+            nhoe_vao(b, t, a, k);
+            [net, huong_cua(a, k)]
+        }))
+    }
+}
+
+/// Hướng mép ở mọi điểm bên trong khung k (hàng k0..k1, cột k2..k3), từ mép khung trở ra là không có.
+fn huong_cua(b: &[f32], [j0, j1, i0, i1]: [usize; 4]) -> Vec<Huong> {
+    let mut r = vec![[0i8; 3]; W * H];
+    if j0 + 2 >= j1 || i0 + 2 >= i1 {
+        return r;
+    }
+    let (i0, i1) = (i0 + 1, i1 - 1);
+    for j in j0 + 1..j1 - 1 {
+        let hang = |j: usize, d: usize| &b[j * W + i0 + d - 1..j * W + i1 + d - 1];
+        let (tren, duoi, trai, phai) = (hang(j - 1, 1), hang(j + 1, 1), hang(j, 0), hang(j, 2));
+        let r = &mut r[j * W + i0..j * W + i1];
+        for i in huong_hang(tren, duoi, trai, phai, r)..r.len() {
+            let (x, y) = (phai[i] - trai[i], duoi[i] - tren[i]);
+            let d = (x * x + y * y).sqrt();
+            let k = if d > RO_TIM { 100.0 / d } else { 0.0 };
+            r[i] = [(x * k) as i8, (y * k) as i8, (d * 0.5).min(127.0) as i8];
+        }
+    }
+    r
+}
+
+/// Như `nhoe`, chỉ trong khung k của ảnh; ở mép khung mà chưa phải mép ảnh thì hai bên bằng nhau nên giữ nguyên cũng đúng. t: chỗ làm nháp.
+fn nhoe_vao(a: &[f32], t: &mut [f32], r: &mut [f32], [j0, j1, i0, i1]: [usize; 4]) {
+    if j0 >= j1 || i1 < i0 + 3 {
+        return;
+    }
+    for j in j0..j1 {
+        let (a, t) = (&a[j * W + i0..j * W + i1], &mut t[j * W + i0..j * W + i1]);
+        let n = a.len();
+        (t[0], t[n - 1]) = (a[0], a[n - 1]);
+        for ((o, g), (p, q)) in t[1..n - 1].iter_mut().zip(&a[1..n - 1]).zip(a[..n - 2].iter().zip(&a[2..])) {
+            *o = 0.25 * (p + q) + 0.5 * g;
+        }
+    }
+    for j in j0..j1 {
+        let h = |j: usize| &t[j * W + i0..j * W + i1];
+        let r = &mut r[j * W + i0..j * W + i1];
+        if j == j0 || j + 1 == j1 {
+            r.copy_from_slice(h(j));
+            continue;
+        }
+        for ((o, g), (p, d)) in r.iter_mut().zip(h(j)).zip(h(j - 1).iter().zip(h(j + 1))) {
+            *o = 0.25 * (p + d) + 0.5 * g;
+        }
     }
 }
 
 /// Làm nhoè nhẹ: 1 2 1 theo hai chiều.
 fn nhoe(a: &[f32]) -> Vec<f32> {
-    let mut t = a.to_vec();
-    for (o, a) in t.chunks_exact_mut(W).zip(a.chunks_exact(W)) {
-        o[1..W - 1].iter_mut().zip(a.windows(3)).for_each(|(o, a)| *o = 0.25 * (a[0] + a[2]) + 0.5 * a[1]);
-    }
-    let mut r = t.clone();
-    for j in 1..H - 1 {
-        let (p, g, d) = (&t[(j - 1) * W..][..W], &t[j * W..][..W], &t[(j + 1) * W..][..W]);
-        r[j * W..][..W].iter_mut().enumerate().for_each(|(i, o)| *o = 0.25 * (p[i] + d[i]) + 0.5 * g[i]);
-    }
+    let (mut t, mut r) = (vec![0.0; W * H], vec![0.0; W * H]);
+    nhoe_vao(a, &mut t, &mut r, [0, H, 0, W]);
     r
 }
 
@@ -616,6 +758,59 @@ mod thu {
             }
         }
         Nho::moi(&a)
+    }
+
+    /// Ảnh nhỏ và hướng mép phải bằng đúng định nghĩa, dù chỉ tính ở phần có hình và mỗi lần nhiều điểm.
+    #[test]
+    fn anh_nho_va_huong_dung_dinh_nghia() {
+        let (w, h) = (1640usize, 1232usize);
+        let mut t = 5u32;
+        let mut nhieu = || { t ^= t << 13; t ^= t >> 17; t ^= t << 5; (t >> 9) as u8 };
+        // cả khung, phần giữa như camera thật, sát góc, một mẩu nhỏ, và không có gì
+        for (x0, y0, x1, y1, mo) in [(0, 0, w, h, false), (182, 258, 1459, 975, false), (182, 258, 1459, 975, true), (1300, 0, w, 200, true), (800, 600, 806, 606, false), (0, 0, 0, 0, false)] {
+            let mut a = AnhYuv { w, h, y: vec![110; w * h], uv: vec![128; w * h / 2] };
+            for j in y0..y1 {
+                for i in x0..x1 {
+                    // mo: sáng tối đổi rất ít, để có cả những mép quanh ngưỡng
+                    a.y[j * w + i] = if mo { 100 + nhieu() % 24 } else { nhieu() };
+                    a.uv[j / 2 * w + i] = nhieu();
+                }
+            }
+            let q = Nho::moi(&a);
+            let hoi = |k: usize| { let (x, y) = (k % W * 4, k / W * 4); (x, y) };
+            for k in 0..W * H {
+                let (x, y) = hoi(k);
+                let s = [(0, 0), (2, 0), (0, 2), (2, 2)].iter().map(|d| a.y[(y + d.1) * w + x + d.0] as u32).sum::<u32>();
+                assert_eq!(q.y[k] as u32, (s + 2) / 4);
+                for c in 0..2 {
+                    let s = [(0, 0), (2, 0), (0, 1), (2, 1)].iter().map(|d| a.uv[(y / 2 + d.1) * w + x + d.0 + c] as u32).sum::<u32>();
+                    assert_eq!(q.uv[k][c] as u32, (s + 2) / 4);
+                }
+            }
+            let nhoe1 = |a: &[f32]| {
+                let mut t = a.to_vec();
+                (0..W * H).filter(|k| k % W > 0 && k % W < W - 1).for_each(|k| t[k] = 0.25 * (a[k - 1] + a[k + 1]) + 0.5 * a[k]);
+                let mut r = t.clone();
+                (W..W * (H - 1)).for_each(|k| r[k] = 0.25 * (t[k - W] + t[k + W]) + 0.5 * t[k]);
+                r
+            };
+            let net = nhoe1(&q.y.iter().map(|v| *v as f32).collect::<Vec<_>>());
+            let mo = nhoe1(&nhoe1(&nhoe1(&net)));
+            for (b, r) in [&net, &mo].iter().zip(q.huong()) {
+                for k in 0..W * H {
+                    let trong = k % W > 0 && k % W < W - 1 && k / W > 0 && k / W < H - 1;
+                    let dung = if trong {
+                        let (x, y) = (b[k + 1] - b[k - 1], b[k + W] - b[k - W]);
+                        let d = (x * x + y * y).sqrt();
+                        let g = if d > RO_TIM { 100.0 / d } else { 0.0 };
+                        [(x * g) as i8, (y * g) as i8, (d * 0.5).min(127.0) as i8]
+                    } else {
+                        [0; 3]
+                    };
+                    assert_eq!(r[k], dung, "khung {x0},{y0} điểm {},{}", k % W, k / W);
+                }
+            }
+        }
     }
 
     const BUT: [u8; 2] = [126, 130];
