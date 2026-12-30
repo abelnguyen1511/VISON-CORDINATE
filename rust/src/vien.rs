@@ -39,7 +39,7 @@ extern "C" fn bao_dung(_: i32) {
 
 /// Nắn ảnh trên GPU hay CPU. Lúc đang chạy, `kill -USR1` thì đổi qua lại để so hai cách trên cùng một cảnh. Mở với TAM_GO_NAN=cpu thì bắt đầu bằng CPU.
 static NAN_GPU: AtomicBool = AtomicBool::new(true);
-/// Con AI khoanh vật: YOLO, hay SAM như trước (mở với TAM_GO_KHOANH=sam). Chỉ nạp con đang dùng.
+/// Con AI khoanh vật: YOLO, mạng mini của mình (mở với TAM_GO_KHOANH=mini), hay SAM như trước (TAM_GO_KHOANH=sam). Chỉ nạp con đang dùng.
 enum May {
     Sam(Mutex<khoanh::Khoanh>),
     Yolo(Mutex<yolo::Yolo>),
@@ -937,9 +937,9 @@ fn khoanh_yolo(k: &Mutex<yolo::Yolo>, a: &AnhYuv, san: &[Da], can: &[bool]) -> R
         let d = vien_lon(&m, w, h, x0, y0)?;
         let dinh = d.iter().any(|p| can[(p.1.max(0.0) as usize / O).min(CAO / O - 1) * bw + (p.0.max(0.0) as usize / O).min(bw - 1)]);
         let co = san.iter().any(|s| { let (g, a, b) = chong(&d, s); g > 0.5 * (a + b - g) });
-        (dinh && !co && dien_tich(&d).abs() > 150.0).then_some((d, v.tin, false, Some(yolo::TEN[v.lop])))
+        (dinh && !co && dien_tich(&d).abs() > 150.0).then_some((d, v.tin, false, Some(v.ten)))
     }).collect();
-    println!("  YOLO: thấy {}, lấy {}, nhìn {:.0} ms, tất cả {:.0} ms", thay.len(), ra.len(), (t1 - t0) * 1e3, (cam::bay_gio() - t0) * 1e3);
+    println!("  mạng: thấy {}, lấy {}, nhìn {:.0} ms, tất cả {:.0} ms", thay.len(), ra.len(), (t1 - t0) * 1e3, (cam::bay_gio() - t0) * 1e3);
     Ok(ra)
 }
 
@@ -2178,7 +2178,9 @@ fn main() {
                 s.spawn(move || c.hinh.install(|| luong_bam(c, &c.cam[i], vao)));
             }
             let mang = goc.join("du_lieu/mang");
-            let k = if std::env::var("TAM_GO_KHOANH").is_ok_and(|v| v == "sam") { khoanh::Khoanh::mo(&mang).map(|k| May::Sam(Mutex::new(k))) } else { yolo::Yolo::mo(&mang).map(|k| May::Yolo(Mutex::new(k))) };
+            let con = std::env::var("TAM_GO_KHOANH").unwrap_or_default();
+            let k = if con == "sam" { khoanh::Khoanh::mo(&mang).map(|k| May::Sam(Mutex::new(k))) } else { yolo::Yolo::mo(&mang, con == "mini").map(|k| May::Yolo(Mutex::new(k))) };
+            println!("Khoanh vật bằng: {}", if con == "sam" || con == "mini" { &con } else { "yolo" });
             let k = match k {
                 Ok(k) => k,
                 Err(e) => {
@@ -2213,7 +2215,7 @@ mod thu {
     #[ignore]
     fn yolo_tren_hinh() {
         let muc = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../du_lieu/mang"));
-        let k = std::sync::Mutex::new(super::yolo::Yolo::mo(&muc).unwrap());
+        let k = std::sync::Mutex::new(super::yolo::Yolo::mo(&muc, std::env::var("TAM_GO_KHOANH").is_ok_and(|v| v == "mini")).unwrap());
         for t in std::env::var("YOLO_THU").unwrap().split(',') {
             let d = std::fs::read(t).unwrap();
             let (y, uv) = d.split_at(super::RONG * super::CAO);

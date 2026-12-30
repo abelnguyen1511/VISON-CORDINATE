@@ -1,4 +1,4 @@
-// Chạy YOLO khoanh vật (engine TensorRT dựng sẵn) cho phần Rust gọi. Một luồng dùng.
+// Chạy mạng khoanh vật (YOLO hoặc mạng mini của mình, engine TensorRT dựng sẵn) cho phần Rust gọi. Một luồng dùng.
 #include <NvInferRuntime.h>
 #include <cuda_runtime_api.h>
 
@@ -41,7 +41,8 @@ struct Yolo {
 extern "C" {
 void yolo_dong(Yolo* m) { delete m; }
 
-// "images" float [1, 3, H, W] -> "output0" float [1, 4 + lớp + G, N] và "output1" float [1, G, Hm, Wm]. Hỏng thì trả về null, lý do ghi vào loi.
+// Mạng mini: "images" -> "vat" float [1, N, 6] (hộp, điểm, lớp) và "mat_na" float [1, N, Hm, Wm]; yolo_co khi đó báo N, 6, N.
+// YOLO: "images" float [1, 3, H, W] -> "output0" float [1, 4 + lớp + G, N] và "output1" float [1, G, Hm, Wm]. Hỏng thì trả về null, lý do ghi vào loi.
 Yolo* yolo_mo(const char* tep, char* loi, int nl) {
     Yolo* m = new Yolo;
     auto hong = [&](const std::string& s) -> Yolo* {
@@ -60,7 +61,8 @@ Yolo* yolo_mo(const char* tep, char* loi, int nl) {
     if (!m->may) return hong("engine YOLO không dùng được với TensorRT trên máy này");
     m->ctx = m->may->createExecutionContext();
     if (!m->ctx) return hong("không đủ bộ nhớ GPU cho YOLO");
-    const char* ten[3] = {"images", "output0", "output1"};
+    const char *ten[3] = {"images", "output0", "output1"}, *ten_mini[3] = {"images", "vat", "mat_na"};
+    bool mini = false;
     nvinfer1::Dims c[3] = {};
     for (int i = 0; i < m->may->getNbIOTensors(); i++) {
         const char* t = m->may->getIOTensorName(i);
@@ -76,12 +78,13 @@ Yolo* yolo_mo(const char* tep, char* loi, int nl) {
         m->gpu.push_back(p);
         if (!m->ctx->setTensorAddress(t, p)) return hong("không gắn được đầu vào, đầu ra");
         for (int j = 0; j < 3; j++)
-            if (!std::strcmp(t, ten[j])) {
+            if (!std::strcmp(t, ten[j]) || !std::strcmp(t, ten_mini[j])) {
+                mini |= !std::strcmp(t, "vat");
                 if (cudaMallocHost(&m->h[j], so) != cudaSuccess) return hong("không đủ bộ nhớ GPU");
                 m->d[j] = p, m->n[j] = so, c[j] = s;
             }
     }
-    if (!m->d[0] || !m->d[1] || !m->d[2] || c[0].nbDims != 4 || c[0].d[1] != 3 || c[1].nbDims != 3 || c[2].nbDims != 4 || c[1].d[1] <= 4 + c[2].d[1]) return hong("engine không phải YOLO khoanh vật");
+    if (!m->d[0] || !m->d[1] || !m->d[2] || c[0].nbDims != 4 || c[0].d[1] != 3 || c[1].nbDims != 3 || c[2].nbDims != 4 || (mini ? c[1].d[2] != 6 || c[1].d[1] != c[2].d[1] : c[1].d[1] <= 4 + c[2].d[1])) return hong("engine không phải mạng khoanh vật");
     const int co[7] = {(int)c[0].d[3], (int)c[0].d[2], (int)c[1].d[1], (int)c[1].d[2], (int)c[2].d[1], (int)c[2].d[3], (int)c[2].d[2]};
     std::memcpy(m->co, co, sizeof co);
     cudaStreamCreate(&m->luong);

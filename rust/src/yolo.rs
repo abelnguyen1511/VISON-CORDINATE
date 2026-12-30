@@ -1,4 +1,4 @@
-//! YOLO khoanh vật: nhìn cả bàn một lần, ra thẳng tên và mặt nạ từng vật đã học, khỏi phải hỏi từng điểm như SAM. Chỉ để thử: YOLO dùng giấy phép AGPL.
+//! YOLO hoặc mạng mini của mình khoanh vật: nhìn cả bàn một lần, ra thẳng tên và mặt nạ từng vật đã học, khỏi phải hỏi từng điểm như SAM. Chỉ để thử: YOLO dùng giấy phép AGPL.
 use std::ffi::{c_char, c_int, CString};
 use std::path::Path;
 use tam_go::hoi::{OCat, TraLoi};
@@ -18,13 +18,18 @@ extern "C" {
 pub const TEP: &str = "yolo_khoanh.engine";
 /// Đúng thứ tự lớp lúc train
 pub const TEN: [&str; 2] = ["camera_mount", "but"];
+/// Mạng mini (segment_mini_v2)
+pub const TEP_MINI: &str = "mini_khoanh.engine";
+const TEN_MINI: [&str; 3] = ["camera_mount", "but", "hop_tai_nghe"];
+/// Ngưỡng tốt nhất trên tập val lúc chấm
+const NGUONG_MINI: f32 = 0.46;
 /// Phần hình có thật của ảnh đã nắn (x0, y0, x1, y1), đúng như lúc train
 const VUNG: [usize; 4] = [188, 257, 1458, 971];
 const NGUONG: f32 = 0.45;
 const TRUNG: f32 = 0.6;
 
 pub struct Thay {
-    pub lop: usize,
+    pub ten: &'static str,
     pub tin: f32,
     /// Hộp trên ảnh: x0, y0, x1, y1
     pub hop: [f64; 4],
@@ -33,6 +38,7 @@ pub struct Thay {
 
 pub struct Yolo {
     m: *mut Tho,
+    mini: bool,
     /// W, H, số hàng, số ô đoán, số mặt nạ gốc, Wm, Hm
     co: [usize; 7],
 }
@@ -61,8 +67,8 @@ fn giao(a: &[f32; 4], b: &[f32; 4]) -> f32 {
 }
 
 impl Yolo {
-    pub fn mo(muc: &Path) -> Result<Yolo, String> {
-        let t = CString::new(muc.join(TEP).to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+    pub fn mo(muc: &Path, mini: bool) -> Result<Yolo, String> {
+        let t = CString::new(muc.join(if mini { TEP_MINI } else { TEP }).to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let mut loi = vec![0u8; 400];
         let m = unsafe { yolo_mo(t.as_ptr(), loi.as_mut_ptr() as *mut c_char, loi.len() as c_int) };
         if m.is_null() {
@@ -71,9 +77,9 @@ impl Yolo {
         }
         let mut c = [0; 7];
         unsafe { yolo_co(m, c.as_mut_ptr()) };
-        let y = Yolo { m, co: c.map(|v| v as usize) };
-        if y.co[2] != 4 + TEN.len() + y.co[4] {
-            return Err("engine YOLO không có đúng số lớp".into());
+        let y = Yolo { m, mini, co: c.map(|v| v as usize) };
+        if if mini { y.co[3] != 6 || y.co[2] != y.co[4] } else { y.co[2] != 4 + TEN.len() + y.co[4] } {
+            return Err("engine khoanh vật không đúng loại hoặc không đúng số lớp".into());
         }
         Ok(y)
     }
@@ -125,7 +131,13 @@ impl Yolo {
             (std::slice::from_raw_parts(o, hang * so), std::slice::from_raw_parts(p, goc * mw * mh))
         };
         let mut ds: Vec<(usize, f32, usize, [f32; 4])> = vec![];
-        for l in 0..TEN.len() {
+        if self.mini {
+            // mỗi hàng một vật: hộp, điểm, lớp
+            for (q, v) in o.chunks_exact(6).enumerate().filter(|t| t.1[4] > NGUONG_MINI) {
+                ds.push(((v[5] as usize).min(TEN_MINI.len() - 1), v[4], q, [v[0], v[1], v[2], v[3]]));
+            }
+        }
+        for l in 0..if self.mini { 0 } else { TEN.len() } {
             for (q, tin) in o[(4 + l) * so..][..so].iter().enumerate().filter(|t| *t.1 > NGUONG) {
                 let [x, y, bw, bh] = [0, 1, 2, 3].map(|i| o[i * so + q]);
                 ds.push((l, *tin, q, [x - bw / 2.0, y - bh / 2.0, x + bw / 2.0, y + bh / 2.0]));
@@ -146,7 +158,11 @@ impl Yolo {
             for j in 0..mh {
                 m[j * n..][..mw].fill(0.0);
             }
-            for c in 0..goc {
+            if self.mini {
+                let p = &p[q * mw * mh..][..mw * mh];
+                (0..mh).for_each(|j| m[j * n..][..mw].copy_from_slice(&p[j * mw..][..mw]));
+            }
+            for c in 0..if self.mini { 0 } else { goc } {
                 let (he, p) = (o[(4 + TEN.len() + c) * so + q], &p[c * mw * mh..][..mw * mh]);
                 for j in 0..mh {
                     m[j * n..][..mw].iter_mut().zip(&p[j * mw..][..mw]).for_each(|(m, p)| *m += he * p);
@@ -154,7 +170,7 @@ impl Yolo {
             }
             let hop = [0, 1, 2, 3].map(|i| if i % 2 == 0 { x0 as f64 + (r[i] as f64 - px as f64) * bx } else { y0 as f64 + (r[i] as f64 - py as f64) * by });
             let hop = [hop[0].max(x0 as f64), hop[1].max(y0 as f64), hop[2].min(x1 as f64), hop[3].min(y1 as f64)];
-            Thay { lop, tin, hop, t: TraLoi { o: o_cat, canh: n, m, tin } }
+            Thay { ten: if self.mini { TEN_MINI[lop] } else { TEN[lop] }, tin, hop, t: TraLoi { o: o_cat, canh: n, m, tin } }
         }).collect())
     }
 }
