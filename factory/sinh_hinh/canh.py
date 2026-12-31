@@ -3,6 +3,8 @@
 Thứ tự: camera -> đồ lạ -> thả vật đích bằng vật lý -> vật cầm trên tay -> tay che -> xem còn thấy vật không -> vân, đèn -> chụp.
 Cùng tập và cùng số thứ tự thì luôn ra cùng một hình.
 """
+import os
+
 import cv2
 import numpy as np
 from scipy.spatial import ConvexHull
@@ -434,7 +436,7 @@ def tay_che(X, g, vt, cam, diem_tren, khac):
 # ---------------- mặt bàn, phông ----------------
 def nen_ban(g, vt, cam, mt, xa, tay_y=-1e9):
     """(mảnh lưới của bàn, tấm lót, giấy, phông; mô tả). tay_y: chỗ xa nhất của cánh tay, phông phải đứng sau nó."""
-    w, h_, m = 1700, 1280, 2.1
+    w, h_, m = (1700, 1280, 2.1) if KY else (1190, 896, 1.47)    # hình cuối có khoảng 1,5 điểm ảnh mỗi mm và đã nhoè qua ống kính: vân dày hơn là phí
     kieu = {1: "go", 2: "toi", 3: "trang", 4: "kim_loai", 6: "go", 9: ["toi", "go", "trang"][int(g.integers(3))], 10: "da"}.get(mt)
     if mt == 5:
         kieu = "vai" if g.random() < .45 else ["go", "trang", "toi"][int(g.integers(3))]
@@ -492,6 +494,7 @@ def nen_ban(g, vt, cam, mt, xa, tay_y=-1e9):
     return L, dict(mat_ban=kieu, giay=bool(co_giay), phong=phong)
 
 
+KY = os.environ.get("VE") == "ky"                                # VE=ky: vẽ kỹ cả hình như bản đầu, chậm hơn, để đối chiếu
 KIEU_DEN = ["tran", "cua_so", "deu", "den_ban", "xien", "toi"]
 
 
@@ -687,7 +690,10 @@ def dung(X, tap, k, chup=True):
         return None, idm, tin, None
     X.may.den(D["troi"], D["tam"], D["p_troi"])
     lo, net = (ls.uniform(0, .55), ls.uniform(230, 480)) if goc != "tren" else (ls.uniform(0, .6), ls.uniform(360, 620))
-    a = X.may.chup(cam.K, cam.R, cam.C, *cam.co, spp=32, sau=4, hat=hd, loc=4, lo=lo, net=net)
+    if KY:
+        a = X.may.chup(cam.K, cam.R, cam.C, *cam.co, spp=32, sau=4, hat=hd, loc=4, lo=lo, net=net)
+    else:                                                        # như game: kỹ ở vật, thô ở nền
+        a = X.may.chup_chon(cam.K, cam.R, cam.C, *cam.co, ss.any(2), spp=32, spp_nen=16, sau=4, hat=hd, loc=4, lo=lo, net=net)
     anh = may_anh.chup(a, ts, den.mau_giay(D), ls)
     for r in vat:
         r["mau"] = np.round(anh[idm == r["ma"]].mean(0), 1).tolist()

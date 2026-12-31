@@ -46,7 +46,8 @@ def go(g, w, h, m, toi=False):
     r = np.hypot(yy + y0[thanh], z0[thanh] + doc[thanh] * (x - w / m / 2)) + nhieu(g, h, w, 30 * m, (.5, 6), 2) * g.uniform(.4, 1.8)
     p = r / g.uniform(3.5, 13)
     p = p - np.floor(p)
-    vong = np.where(p < .8, p / .8, (1 - p) / .2) ** g.uniform(1.2, 3)
+    q = np.linspace(0, 1, 4096, dtype=np.float32)
+    vong = (np.where(q < .8, q / .8, (1 - q) / .2) ** g.uniform(1.2, 3)).astype(np.float32)[(p * 4095 + .5).astype(np.int32)]
     a = vong * g.uniform(.02, .17) + nhieu(g, h, w, .8 * m, (1, 45)) * g.uniform(.010, .035) + nhieu(g, h, w, 3.5 * m, (1, 60), 2) * g.uniform(.006, .03) + nhieu(g, h, w, 260 * m, tang=1) * .02
     if g.random() < .6:                                          # lỗ gỗ: gạch ngắn sậm
         q = nhieu(g, h, w, .5 * m, (1, 9), 1)
@@ -54,7 +55,8 @@ def go(g, w, h, m, toi=False):
     lech = g.normal(0, g.uniform(.01, .07), n).astype(np.float32)
     a = 1 - a + lech[thanh]
     toi_ = np.float32(1 + .55 * (1 - mau / mau.max()))           # chỗ sậm ngả về nâu
-    a = mau * np.power(np.clip(a, .05, 1.3)[..., None], toi_)
+    bang = mau * np.power(np.linspace(.05, 1.3, 8192, dtype=np.float32)[:, None], toi_)                  # tra bảng thay cho luỹ thừa từng điểm
+    a = bang[((np.clip(a, .05, 1.3) - .05) * (8191 / 1.25) + .5).astype(np.int32)]
     if n > 1 and g.random() < .8:
         e = np.zeros((h, w), bool)
         e[1:] |= thanh[1:] != thanh[:-1]; e[:, 1:] |= thanh[:, 1:] != thanh[:, :-1]

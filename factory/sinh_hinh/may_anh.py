@@ -45,6 +45,12 @@ def _cong(x, tp):
     return y - tp * np.sin(2 * np.pi * y)
 
 
+def _cong_bang(a, tp):
+    """Như _cong nhưng tra bảng (chia theo căn bậc hai, 65536 nấc): nhanh hơn nhiều, lệch dưới 0,01 mức xám. Từ 4 trở lên đường cong đã nằm ngang."""
+    bang = _cong(np.linspace(0, 1, 65536) ** 2 * 4, tp).astype(np.float32)
+    return bang[(cv2.sqrt(np.clip(a, 0, 4)) * np.float32(65535 / 2) + .5).astype(np.uint16)]
+
+
 def _nho(a, k=8):
     return cv2.resize(a, (a.shape[1] // k, a.shape[0] // k), interpolation=cv2.INTER_AREA)
 
@@ -81,7 +87,7 @@ def chup(a, t, mau_den, g):
         else:
             hi = m
     lo -= t["giu_sang"] * max(np.log2(np.percentile(n @ Y, 97) * 2 ** lo), 0)      # bớt phơi khi có mảng cháy trắng
-    y = _cong(a * np.float32(2 ** lo), t["tuong_phan"]).astype(np.float32) * 255
+    y = _cong_bang(a * np.float32(2 ** lo), t["tuong_phan"]) * 255
     L = y @ Y
     if t["net"] > .02:                                           # làm nét của mạch xử lý hình
         d = L - cv2.GaussianBlur(L, (0, 0), 1.4)

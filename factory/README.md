@@ -85,6 +85,9 @@ từ 0. Hình không có vật thì tệp nhãn để rỗng. Hình thật nằm
 | `--batch` | `8` | giảm khi hết bộ nhớ GPU |
 | `--tien_trinh` | `4` | giảm khi thiếu RAM |
 
+Hình được vẽ có chọn lọc như trong game: vùng có vật vẽ đủ cỡ và đủ tia, nền vẽ nửa cỡ với một nửa số tia. Muốn vẽ kỹ cả hình để đối chiếu
+(chậm hơn) thì thêm `VE=ky` trước lệnh: `VE=ky python factory.py chay lap_rap`.
+
 Đổi khối, màu, số hình hay số vòng rồi gọi lại `chay` thì nó tự làm lại phần bị ảnh hưởng. Bản cũ được dời sang thư mục có đuôi `_cu_`,
 không bị xoá.
 

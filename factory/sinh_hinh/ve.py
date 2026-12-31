@@ -8,6 +8,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import cv2
 import numpy as np
 
 O = Path(__file__).resolve().parent
@@ -85,7 +86,7 @@ class May:
             A["cho"][i] = int(c if c is not None else m.ma == 0 and (m.vl["loai"] == TRONG or m.vl["duc"] < .5))
         V, N, UV = (np.ascontiguousarray(np.concatenate([getattr(m, k).reshape(len(m.V), -1) for m in manh]), np.float32) for k in ("V", "N", "UV"))
         for i, (a, lap) in enumerate(van):
-            a = np.ascontiguousarray(np.dstack([a, np.full(a.shape[:2], 255, np.uint8)]))
+            a = cv2.cvtColor(np.ascontiguousarray(a), cv2.COLOR_RGB2RGBA)
             _(s.L.ve_van(i, a.shape[1], a.shape[0], _p(a), 2 if lap else 0))
         _(s.L.ve_canh(len(V), _p(V), _p(N), _p(UV), _p(lop), _p(ma), len(A), _p(A)))
         s.so_tam_giac = len(V)
@@ -108,6 +109,27 @@ class May:
         c, a = s._cam(K, R, C, lo, net), np.empty((H, W, 3), np.float32)
         _(s.L.ve_chup(_p(c), W, H, spp, 0, spp, sau, C_u(hat), loc, _p(a)))
         return a
+
+    def chup_chon(s, K, R, C, W, H, vung, spp=32, spp_nen=16, sau=4, hat=1, loc=4, lo=0.0, net=300.0):
+        """Vẽ có chọn lọc như game: cả hình vẽ nửa cỡ với ít tia, riêng vùng có vật vẽ đủ cỡ, đủ tia rồi ghép vào.
+        vung: ảnh bool cỡ bất kỳ, True ở chỗ có vật."""
+        w, h = (W + 1) // 2, (H + 1) // 2
+        a = s.chup(np.diag([w / W, h / H, 1]) @ K, R, C, w, h, spp_nen, sau, hat, loc, lo, net)
+        a = np.maximum(cv2.resize(a, (W, H), interpolation=cv2.INTER_CUBIC), 0)
+        v = cv2.resize(vung.astype(np.uint8), (W, H), interpolation=cv2.INTER_NEAREST)
+        if not v.any():
+            return a
+        v = cv2.dilate(v, np.ones((9, 9), np.uint8))             # rộng hơn vật một ít để mép và bóng sát vật cũng được vẽ kỹ
+        o = cv2.dilate(v, np.ones((9, 9), np.uint8))
+        o = np.pad(o, ((0, -H % 8), (0, -W % 8))).reshape(-(-H // 8), 8, -(-W // 8), 8).max((1, 3))     # tròn ô 8 x 8: GPU chạy theo ô
+        o = np.ascontiguousarray(o.repeat(8, 0).repeat(8, 1)[:H, :W])
+        _(s.L.ve_chon(W * H, _p(o)))
+        try:
+            b = s.chup(K, R, C, W, H, spp, sau, hat + 1, loc, lo, net)
+        finally:
+            _(s.L.ve_chon(0, None))
+        q = (cv2.GaussianBlur(v.astype(np.float32), (9, 9), 2) * o)[..., None]                         # ghép mềm trên phần nền quanh vật
+        return a + (b - a) * q
 
     def chup_dong(s, cac_canh, K, R, C, W, H, spp=16, sau=4, hat=1, loc=4, lo=0.0, net=300.0):
         """Nhoè động: chia spp cho nhiều thời điểm; cac_canh là các hàm nạp cảnh ở từng thời điểm."""

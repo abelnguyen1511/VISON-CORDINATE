@@ -352,11 +352,13 @@ __device__ void duong(const Canh &s, const Cam &c, float x, float y, Ngau &r, in
 // ---------- các nhân chạy trên GPU ----------
 struct Dem { float4 *dif, *spe, *alb, *nrm; float2 *m2; };       // dif.w, spe.w: tổng bình phương độ sáng (để biết còn hạt nhiều hay ít); alb.w: độ nhám; nrm.w: xa
 
-__global__ void k_ve(Canh s, Cam c, int W, int H, int s0, int s1, int n1, u32 hat, int sau, Dem o)
+// chon: NULL = vẽ hết; không thì chỉ vẽ điểm ảnh có chon != 0, điểm bỏ qua mang vật liệu -9 để bộ lọc không lấy nhầm
+__global__ void k_ve(Canh s, Cam c, int W, int H, int s0, int s1, int n1, u32 hat, int sau, Dem o, const unsigned char *chon)
 {
     int x = blockIdx.x * blockDim.x + threadIdx.x, y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= W || y >= H) return;
     int k = y * W + x;
+    if (chon && !chon[k]) { o.m2[k].x = -9.f; return; }
     float4 a = o.dif[k], b = o.spe[k], e = o.alb[k], n = o.nrm[k];
     float2 m2 = o.m2[k];
     for (int i = s0; i < s1; i++) {
@@ -398,6 +400,7 @@ __global__ void k_loc(int W, int H, int buoc, Dem o, const float4 *Di, const flo
     int k = y * W + x;
     float4 d0 = Di[k], s0 = Si[k], n0 = o.nrm[k];
     float vl = o.m2[k].x, nh = o.alb[k].w;
+    if (vl == -9.f) { Do[k] = d0; So[k] = s0; return; }
     // phương sai làm mượt 3x3
     float vd = 0, vs = 0, w3 = 0;
     for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
@@ -519,6 +522,7 @@ struct Dung {
 static Canh S; static Dem DM; static float4 *DP[2]; static float3 *RA; static int ND = 0;
 static Nut *g_nut; static TG *g_tg; static TS *g_ts; static VL *g_vl; static float *g_ch, *g_cc;
 static size_t c_nut, c_tg, c_vl, c_ch, c_cc; static cudaArray_t g_tr, g_va[32]; static uchar4 *g_ma; static size_t c_ma; static int *g_dem;
+static unsigned char *g_chon; static size_t c_chon; static bool co_chon = false;
 
 template <class T> static int cho(T *&p, size_t &c, size_t n) { if (n > c) { if (p) cudaFree(p); c = n + n / 4 + 16; KT(cudaMalloc(&p, c * sizeof(T))); } return 0; }
 
@@ -602,6 +606,16 @@ extern "C" int ve_canh(int n, const float *V, const float *N, const float *UV, c
 
 static dim3 luoi(int W, int H) { return dim3((W + 7) / 8, (H + 7) / 8); }
 
+// chọn vùng cho các lần ve_chup sau; m = NULL: vẽ cả hình
+extern "C" int ve_chon(int n, const unsigned char *m)
+{
+    co_chon = m != NULL;
+    if (!m) return 0;
+    if (cho(g_chon, c_chon, (size_t)n)) return 1;
+    KT(cudaMemcpy(g_chon, m, n, cudaMemcpyHostToDevice));
+    return 0;
+}
+
 // spp phải là luỹ thừa của 2. loc = số lượt lọc hạt (0: để nguyên). ra: H x W x 3 số thực, tuyến tính, RGB. s0..s1: các mẫu chụp ở lượt này (nhoè động thì chia nhiều lượt, ra = NULL cho tới lượt cuối).
 extern "C" int ve_chup(const Cam *c, int W, int H, int spp, int s0, int s1, int sau, unsigned hat, int loc, float *ra)
 {
@@ -611,7 +625,7 @@ extern "C" int ve_chup(const Cam *c, int W, int H, int spp, int s0, int s1, int 
         if (DM.m2) cudaFree(DM.m2); KT(cudaMalloc(&DM.m2, n * 8)); if (RA) cudaFree(RA); KT(cudaMalloc(&RA, n * 12)); ND = n;
     }
     if (s0 == 0) { for (float4 *p : {DM.dif, DM.spe, DM.alb, DM.nrm}) KT(cudaMemset(p, 0, n * 16)); KT(cudaMemset(DM.m2, 0, n * 8)); }
-    for (int i = s0; i < s1; i += 2) { k_ve<<<g, b>>>(S, *c, W, H, i, std::min(i + 2, s1), spp - 1, hat, sau, DM); KT(cudaDeviceSynchronize()); }
+    for (int i = s0; i < s1; i += 2) { k_ve<<<g, b>>>(S, *c, W, H, i, std::min(i + 2, s1), spp - 1, hat, sau, DM, co_chon ? g_chon : NULL); KT(cudaDeviceSynchronize()); }
     if (!ra) return 0;
     k_chia<<<g1, b1>>>(n, (float)s1, DM);
     float4 *A = DM.dif, *B = DM.spe, *C = DP[0], *D = DP[1];
