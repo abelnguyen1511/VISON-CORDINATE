@@ -288,6 +288,119 @@ impl Nguon for TuOng {
     fn dong(&mut self) {}
 }
 
+/// 24 byte đứng trước mỗi khung trên ổ cắm: loại hình (4 chữ), rộng, cao (u16), số thứ tự, số byte (u32), giờ chụp (f64, CLOCK_MONOTONIC). Little endian.
+pub const DAU_KHUNG: usize = 24;
+
+/// Đọc phần đầu của một khung NV12 đúng cỡ `co`: (số thứ tự, giờ chụp).
+fn doc_dau(d: &[u8; DAU_KHUNG], co: (usize, usize)) -> Result<(u32, f64), String> {
+    let (w, h) = (u16::from_le_bytes([d[4], d[5]]) as usize, u16::from_le_bytes([d[6], d[7]]) as usize);
+    let (so, n) = (u32::from_le_bytes(d[8..12].try_into().unwrap()), u32::from_le_bytes(d[12..16].try_into().unwrap()) as usize);
+    if &d[..4] != b"NV12" || (w, h) != co || n != w * h * 3 / 2 {
+        return Err(format!("dây camera đưa hình {} {w}x{h}, cần NV12 {}x{}", String::from_utf8_lossy(&d[..4]), co.0, co.1));
+    }
+    Ok((so, f64::from_le_bytes(d[16..].try_into().unwrap())))
+}
+
+/// Camera nối qua một ổ cắm Unix thay cho cổng CSI: cùng loại hình, cùng cỡ, cùng nhịp với `CamCsi::moi(so, 30)`, nên từ đây trở đi chương trình không phân biệt được
+/// hai nguồn. Phía bên kia chỉ gửi khung hình (`DAU_KHUNG`), không nhận gì. Như camera thật: xử lý không kịp thì chỉ giữ khung mới nhất.
+pub struct TuDay {
+    duong: std::path::PathBuf,
+    co: (usize, usize),
+    hop: Option<HopThu>,
+    day: Option<std::os::unix::net::UnixStream>,
+    toi: Arc<AtomicU64>,
+}
+
+impl TuDay {
+    pub fn moi(duong: &Path) -> TuDay {
+        TuDay { duong: duong.into(), co: (RONG, CAO), hop: None, day: None, toi: Arc::default() }
+    }
+}
+
+impl Nguon for TuDay {
+    fn mo(&mut self) -> Result<Option<DaThang>, String> {
+        self.dong();
+        let mut vao = std::os::unix::net::UnixStream::connect(&self.duong).map_err(|e| format!("dây camera {}: {e}", self.duong.display()))?;
+        self.day = Some(vao.try_clone().map_err(|e| e.to_string())?);
+        let (hop, co, toi) = (HopThu::default(), self.co, self.toi.clone());
+        self.hop = Some(hop.clone());
+        std::thread::Builder::new().name("day-cam".into()).spawn(move || {
+            let (mut dau, mut dem) = ([0u8; DAU_KHUNG], vec![0u8; co.0 * co.1 * 3 / 2]);
+            while vao.read_exact(&mut dau).is_ok() {
+                let t = match doc_dau(&dau, co) {
+                    Ok((_, t)) => t,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        break;
+                    }
+                };
+                if vao.read_exact(&mut dem).is_err() {
+                    break;
+                }
+                toi.fetch_add(1, Ordering::Relaxed);
+                let mut k = hop.0.lock().unwrap();
+                // đổi chỗ với khung cũ chưa ai lấy, khỏi phải xin bộ nhớ mới
+                let cu = k.0.replace((if t > 0.0 { t } else { bay_gio() }, std::mem::take(&mut dem)));
+                dem = cu.map_or_else(|| vec![0; co.0 * co.1 * 3 / 2], |c| c.1);
+                hop.1.notify_one();
+            }
+            hop.0.lock().unwrap().1 = true;
+            hop.1.notify_one();
+        }).map_err(|e| e.to_string())?;
+        Ok(None)
+    }
+
+    fn lay(&mut self, f: &mut dyn FnMut(Lop, Lop, f64)) -> Result<bool, String> {
+        let h = self.hop.as_ref().ok_or("chưa mở")?;
+        let (mut k, het) = h.1.wait_timeout_while(h.0.lock().unwrap(), std::time::Duration::from_secs(5), |k| k.0.is_none() && !k.1).unwrap();
+        if het.timed_out() {
+            return Err("quá 5 giây không có ảnh".into());
+        }
+        let Some((luc, d)) = k.0.take() else { return Err("dây camera bị rút".into()) };
+        drop(k);
+        let (w, h) = self.co;
+        f(Lop { d: &d, w, h, buoc: w }, Lop { d: &d[w * h..], w: w / 2, h: h / 2, buoc: w }, luc);
+        Ok(true)
+    }
+
+    fn dong(&mut self) {
+        if let Some(d) = self.day.take() {
+            let _ = d.shutdown(std::net::Shutdown::Both);
+        }
+        self.hop = None;
+    }
+}
+
+/// Nguồn hình của `vien`: camera CSI thật, hay dây camera qua ổ cắm.
+pub enum NguonVien {
+    Csi(CamCsi),
+    Day(TuDay),
+}
+
+impl NguonVien {
+    /// `ta`: "csi:<số cảm biến>" hay "ong:<đường tới ổ cắm>"; rỗng thì là camera CSI số `so`. tron: trọn góc nhìn, 30 khung mỗi giây.
+    pub fn moi(ta: &str, so: i32, tron: bool) -> Result<NguonVien, String> {
+        if let Some(d) = ta.strip_prefix("ong:") {
+            return if tron { Ok(NguonVien::Day(TuDay::moi(Path::new(d)))) } else { Err("nguồn ong: chỉ dùng với TAM_GO_TRON=1".into()) };
+        }
+        let so = match ta.strip_prefix("csi:") {
+            Some(v) => v.parse().map_err(|_| format!("nguồn hình \"{ta}\" không hợp lệ"))?,
+            None if ta.is_empty() => so,
+            None => return Err(format!("nguồn hình \"{ta}\" không hợp lệ: cần csi:<số> hay ong:<đường>")),
+        };
+        Ok(NguonVien::Csi(if tron { CamCsi::moi(so, 30) } else { CamCsi::nhanh(so) }))
+    }
+
+    /// Số khung camera đã đưa tới, kể cả khung bị khung sau đè mất.
+    pub fn toi(&self) -> u64 {
+        match self { NguonVien::Csi(n) => &n.toi, NguonVien::Day(n) => &n.toi }.load(Ordering::Relaxed)
+    }
+
+    pub fn nguon(&mut self) -> &mut dyn Nguon {
+        match self { NguonVien::Csi(n) => n, NguonVien::Day(n) => n }
+    }
+}
+
 /// Phát lại một thư mục: `hinh.nv12` (các khung NV12 nối nhau) và `mo_ta.json` {rong, cao, fps, H, K, cot, hang}. Có H là hình đã khử méo. Có "lich" (danh
 /// sách số thứ tự khung) thì lần lượt phát những khung đó: cảnh đứng yên lâu chỉ cần ghi vài khung.
 /// Như camera thật: máy xử lý không kịp thì những khung đã trôi qua bị bỏ.

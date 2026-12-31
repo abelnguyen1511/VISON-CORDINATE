@@ -1,0 +1,27 @@
+{
+  "ghi_chu": "Cảnh mô phỏng lý tưởng, đơn vị mm. Lưới ô 10 mm phủ kín nền và tường, chân tường nằm đúng trên đường kẻ y = 150. Đường kẻ đậm chạy trên nền rồi lên tường là x = 0. x sang phải, y đi về phía tường, z lên. Chỉ thư mục mo_phong được đọc tệp này.",
+  "o": 10, "net": 0.5, "net_dam": 1.5,
+  "nen":   {"x": [-700, 700], "y": [-900, 150]},
+  "tuong": {"x": [-700, 700], "z": [0, 420], "y": 150},
+  "mau": {"giay": [0.80, 0.81, 0.82], "net": [0.085, 0.085, 0.10]},
+  "cam": {
+    "ngang": {
+      "co": [1640, 1232], "fps": 30, "dang": "NV12",
+      "K": [1199.2, 1199.2, 833.1, 648.6], "D": [0.05554638, -0.07764999, 0.00178794, -0.00328807],
+      "C": [0, -230, 48.7], "huong": 90, "ngang_len": 2.7, "nghieng": 0,
+      "nhoe": 0.65, "toi_goc": 0.35, "sang": 0.60, "nhieu": 0.85
+    },
+    "tren": {
+      "co": [1280, 720], "fps": 30, "dang": "MJPG",
+      "K": [1069.3, 1069.3, 640, 360], "D": [-0.1886, 0.01298, 0, 0],
+      "C": [-157, -45, 461], "huong": 0, "ngang_len": -66.6, "nghieng": 0,
+      "nhoe": 0.85, "toi_goc": 0.25, "sang": 0.74, "nhieu": 1.0
+    }
+  },
+  "lech": {"goc": 0.15, "cho": 0.8, "tieu_cu": 0.003, "tam_anh": 2.0},
+  "vat": {
+    "camera_mount": {"x": -20, "y": 60, "xoay": 0},
+    "but": {"x": 30, "y": -45, "xoay": 25},
+    "hop_tai_nghe": {"x": -45, "y": -10, "xoay": 90}
+  }
+}

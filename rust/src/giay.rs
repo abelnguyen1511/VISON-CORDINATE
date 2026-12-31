@@ -40,6 +40,25 @@ struct Mau {
     le4: (f64, f64),
 }
 
+/// Tờ lưới kẻ bằng máy ("kieu": "chuan" trong hai_cam.json). Ô nào cũng giống ô nào nên không tự dò xa được: dò là nhầm sang ô bên cạnh. Chỉ theo khi giấy nhích ít,
+/// còn tìm lại từ đầu là việc của phần cân chỉnh (he_thong/can_chinh.py), nó biết ô nào là ô nào nhờ mép tờ lưới và bức tường.
+pub static CHUAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn luoi_chuan() -> bool {
+    CHUAN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Lưới chuẩn: chỉ lấy mẫu ở chỗ các ô trên hình đủ to (12 pixel), kẻo khớp nhầm sang hàng bên cạnh trong tầm dò.
+pub(crate) fn o_du_to(tt: &TuThe, p: &V3) -> bool {
+    !luoi_chuan() || {
+        let (u, v, _) = tt.chieu3(p);
+        [[1.0, 0.0], [0.0, 1.0]].iter().all(|d| {
+            let (a, b, z) = tt.chieu3(&[p[0] + d[0], p[1] + d[1], p[2]]);
+            z > 0.0 && (a - u).hypot(b - v) >= 12.0
+        })
+    }
+}
+
 /// Một camera đã đo.
 pub struct CamGiay {
     pub so: i32,
@@ -306,7 +325,7 @@ impl CamGiay {
         let k = tt.k;
         let mau = BoMau::cat(&k, &anh, diem, |p| {
             let (u, v, z) = tt.chieu3(p);
-            (z > 0.0 && hop_le(&k, &d, u, v, R as f64 + 4.0)).then_some((u, v))
+            (z > 0.0 && hop_le(&k, &d, u, v, R as f64 + 4.0) && o_du_to(&tt, p)).then_some((u, v))
         });
         let luoi = Luoi { h: tt.h_tai(0.0), cot, hang };
         let (net, dam) = tach_net(&anh, &tt, diem, |u, v| hop_le(&k, &d, u, v, R as f64));
@@ -545,6 +564,7 @@ impl HaiCam {
         let co = (j["cot"].as_i64().ok_or_else(|| hong("cot"))? as i32, j["hang"].as_i64().ok_or_else(|| hong("hang"))? as i32);
         let diem: Vec<V3> = so(&j["diem"]).filter(|v| v.len() % 3 == 0 && v.len() >= 60).ok_or_else(|| hong("diem"))?.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
         let chinh = j["chinh"].as_i64().unwrap_or(1) as i32;
+        CHUAN.store(j["kieu"].as_str() == Some("chuan"), std::sync::atomic::Ordering::Relaxed);
         let mut cam = vec![];
         for (ten, c) in j["cam"].as_object().ok_or_else(|| hong("cam"))? {
             let s: i32 = ten.parse().map_err(|_| hong("cam"))?;

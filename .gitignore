@@ -19,3 +19,10 @@ du_lieu/rieng/
 
 # Engine TensorRT chỉ chạy đúng trên máy đã dựng ra nó, lại nặng 50 MB
 *.engine
+
+# Mô phỏng: thứ nướng ra và dịch ra trên từng máy (có số thật của cảnh); lưới ba vật thì giữ lại
+/mo_phong/san/
+/mo_phong/tam/
+!/mo_phong/vat_goc.npz
+/chay/
+*.so

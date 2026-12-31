@@ -141,7 +141,7 @@ impl CamGiay {
         let di = nhan(&tt.h_tai(0.0), &nghich_dao(&self.go.luoi.h));
         BoMau::cat(&self.k, &AnhYuv { w: RONG, h: CAO, y, uv: vec![] }, &self.diem, |p| {
             let (u, v, z) = tt.chieu3(p);
-            if z <= 0.0 || !self.co(u, v, crate::giay::R as f64 + 4.0) {
+            if z <= 0.0 || !self.co(u, v, crate::giay::R as f64 + 4.0) || !crate::giay::o_du_to(&tt, p) {
                 return None;
             }
             // giấy hơi cong nên giao điểm không nằm đúng mặt phẳng: chỗ có ảnh thật thì đi theo chính chỗ nó hiện ra trên ảnh đó

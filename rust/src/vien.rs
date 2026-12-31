@@ -597,7 +597,8 @@ fn soat_giay(c: &Chung, thu: usize, giay: &mut Option<Giay>, a: &AnhYuv, yen: bo
         }
     }
     let t0 = cam::bay_gio();
-    let gan = |t: &TuThe, mau: &BoMau| duoc(mau.bam(&l, t, ro)).or_else(|| duoc(mau.tim(&l, t, ro)));
+    let chuan = tam_go::giay::luoi_chuan();
+    let gan = |t: &TuThe, mau: &BoMau| duoc(mau.bam(&l, t, ro)).or_else(|| if chuan { None } else { duoc(mau.tim(&l, t, ro)) });
     let cu = match giay.as_ref() {
         Some(t) => gan(&t.tt, t.mau(g)),
         None => doc_giay(c, g).and_then(|t| gan(&t, &g.mau_tu(&t))),
@@ -605,6 +606,7 @@ fn soat_giay(c: &Chung, thu: usize, giay: &mut Option<Giay>, a: &AnhYuv, yen: bo
     let thay = cu.or_else(|| gan(&g.tt, &g.mau)).or_else(|| doan_tu_kia(c, thu).iter().find_map(|t| gan(t, &g.mau_tu(t))));
     let moi = match thay {
         Some(b) => Some((b.tt, None, format!("khớp {}/{} mảng, sai {:.2} pixel", b.khop, b.xet, b.sai))),
+        None if chuan => None,
         None => {
             let ban = giay.as_ref().map_or(g.tt, |t| t.tt);
             c.tho.install(|| g.tim_xa(a, &ban)).map(|r| (r.bam.tt, Some(r.mau), format!("dò cả khung hình, {} giao điểm, sai {:.2} pixel", r.diem, r.bam.sai)))
@@ -780,20 +782,35 @@ struct KhungMoi {
     dau: bool,
 }
 
+/// Phần hình có thật trong khung 1640x1232 (x, y, rộng, cao). TAM_GO_TRON=1: trọn góc nhìn của camera, 30 hình/giây, dùng khi camera nhìn ngang sát mặt bàn.
+fn vung_hinh() -> [usize; 4] {
+    if yolo::tron() { [0, 0, RONG, CAO] } else { cam::NHANH }
+}
+
 /// Luồng thứ nhất của mỗi camera: nhận hình, nắn thẳng, lọc nhiễu, thu nhỏ. Xong khung nào thì đợi `luong_bam` rảnh mà trao tận tay, rồi làm khung kế trong lúc bên kia bám viền.
 fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
-    let mut n = cam::CamCsi::nhanh(c.g.so);
-    let khu = KhuMeo::moi(&c.g.k, &c.g.d, 0, 0, RONG, CAO).cat(cam::NHANH);
-    let mut gpu = nan::NanGpu::moi(&c.g.k, &c.g.d, cam::NHANH);
+    let vung = vung_hinh();
+    // TAM_GO_NGUON_<số camera>: lấy hình ở đâu, mặc định là chính camera CSI số đó. Mọi việc sau dòng này giống hệt nhau cho mọi nguồn
+    let ta = std::env::var(format!("TAM_GO_NGUON_{}", c.g.so)).unwrap_or_default();
+    let mut nv = match cam::NguonVien::moi(&ta, c.g.so, yolo::tron()) {
+        Ok(n) => n,
+        Err(e) => {
+            eprintln!("Cam {}: {e}", c.g.so);
+            c.m.lock().unwrap().loi = Some(e);
+            return;
+        }
+    };
+    let khu = KhuMeo::moi(&c.g.k, &c.g.d, 0, 0, RONG, CAO).cat(vung);
+    let mut gpu = nan::NanGpu::moi(&c.g.k, &c.g.d, vung);
     let mut tren_gpu = false;
     let mut loc = Loc::default();
     while !DUNG.load(Ordering::Relaxed) {
         let r = (|| -> Result<(), String> {
-            n.mo()?;
+            nv.nguon().mo()?;
             let (mut truoc, mut bo, mut dau) = (0.0, 20, true);
             while !DUNG.load(Ordering::Relaxed) {
                 let (mut a, mut luc) = (None, 0.0);
-                n.lay(&mut |y: Lop, uv: Lop, l| {
+                nv.nguon().lay(&mut |y: Lop, uv: Lop, l| {
                     luc = l;
                     // ảnh nào không ai còn giữ thì dùng lại, khỏi xin bộ nhớ cho từng khung
                     let mut kho = c.kho.lock().unwrap();
@@ -812,7 +829,7 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
                 loc.loc(&mut a);
                 // giờ của khung là lúc hình tới máy nên xê dịch vài mili giây: khung tới sớm vẫn là khung mới, không được bỏ, chỉ đếm để theo dõi
                 c.toi_som.fetch_add((luc < truoc + 1.0 / 60.0 - 0.005) as u64, Ordering::Relaxed);
-                c.toi.store(n.toi.load(Ordering::Relaxed), Ordering::Relaxed);
+                c.toi.store(nv.toi(), Ordering::Relaxed);
                 truoc = luc;
                 if bo > 0 {
                     bo -= 1;
@@ -830,7 +847,7 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
             }
             Ok(())
         })();
-        n.dong();
+        nv.nguon().dong();
         if let Err(e) = r {
             eprintln!("Cam {}: {e}", c.g.so);
             c.m.lock().unwrap().loi = Some(e);
@@ -1517,12 +1534,15 @@ fn ghep(c: &Chung) {
     let mut m: Vec<_> = c.cam.iter().map(|c| c.m.lock().unwrap()).collect();
     // camera nào chưa biết chắc tờ giấy ở đâu thì đứng ngoài
     let tin: Vec<bool> = m.iter().map(|m| m.tin()).collect();
-    let hs: Vec<Option<M3>> = m.iter().map(|m| m.hi.filter(|_| m.tin()).map(|h| nghich_dao(&h))).collect();
+    let mut hs: Vec<Option<M3>> = m.iter().map(|m| m.hi.filter(|_| m.tin()).map(|h| nghich_dao(&h))).collect();
+    hs.resize(2, None);
     // hai camera đều yên và đã khoanh kỹ xong
     let yen = m.iter().zip(&c.cam).filter(|(_, c)| !c.tat).all(|(m, _)| m.moc.is_some() && !m.khac && gio - m.yen_tu > YEN && !m.ban.iter().chain(&m.cho).any(|b| *b));
     let nen: Vec<_> = m.iter().map(|m| (m.anh.clone(), m.q.clone(), m.hi)).collect();
     let (a, b) = m.split_at_mut(1);
-    let (a, mut b) = (&mut a[0].vat, b.first_mut());
+    // chỉ có một camera thì coi như camera kia đang có mà không thấy gì, để mọi việc phía sau đi cùng một đường
+    let mut khong = Mat::default();
+    let (a, mut b) = (&mut a[0].vat, Some(match b.first_mut() { Some(m) => &mut **m, None => &mut khong }));
     let mut cap = vec![];
     if let Some(b) = b.as_ref().filter(|_| tin.iter().all(|t| *t)) {
         for (i, p) in a.iter().enumerate() {
@@ -1562,7 +1582,7 @@ fn ghep(c: &Chung) {
     let mut nhap: Vec<u64> = vec![];
     if let Some(b) = b.as_mut().filter(|_| yen) {
         for (thu, v, co) in [(0, &mut *a, &mut da), (1, &mut b.vat, &mut db)] {
-            if let (Some(anh), q, Some(hi)) = &nen[thu] {
+            if let Some((Some(anh), q, Some(hi))) = nen.get(thu) {
                 let x = nhap_mau(v, co, |d| nho.quen(thu, d), |v| !thay(v, &hs[1 - thu]), anh, q, hi);
                 (0..v.len()).filter(|i| x.contains(&v[*i].ma)).for_each(|i| co[i] = true);
                 nhap.extend(x);
@@ -2145,7 +2165,7 @@ fn main() {
         let goc: PathBuf = [std::env::current_dir().ok(), std::env::current_exe().ok()].iter().flatten().flat_map(|p| p.ancestors()).find(|p| p.join("du_lieu/hai_cam.json").exists()).ok_or("Chạy trong thư mục toa_do_tam_go")?.into();
         let nhom = |n: usize, bac: i32| rayon::ThreadPoolBuilder::new().num_threads(n).start_handler(move |_| nhuong(bac)).build().map_err(|e| e.to_string());
         rayon::ThreadPoolBuilder::new().start_handler(|_| nhuong(5)).build_global().map_err(|e| e.to_string())?;
-        let k = cam::NHANH.map(|v| v as f64);
+        let k = vung_hinh().map(|v| v as f64);
         let _ = tam_go::giay::KHUNG_THAT.set([k[0], k[1], k[0] + k[2], k[1] + k[3]]);
         let h = HaiCam::doc(&goc.join("du_lieu"))?;
         // TAM_GO_TAT=0: không chạy camera số 0 (camera phải), nhường máy cho camera kia. Vẫn giữ chỗ của nó trong /vien.json để các trang đọc như cũ
@@ -2162,8 +2182,10 @@ fn main() {
         if c.cam.iter().all(|c| c.tat) {
             return Err("TAM_GO_TAT tắt hết camera".into());
         }
-        let l = TcpListener::bind(("0.0.0.0", 8093)).map_err(|e| format!("Không mở được cổng 8093: {e}"))?;
-        println!("Xem ở cổng 8093");
+        // TAM_GO_NGHE=127.0.0.1:8093: chỉ cho chương trình trên máy này đọc, người xem thì vào trang chung
+        let nghe = std::env::var("TAM_GO_NGHE").unwrap_or_else(|_| "0.0.0.0:8093".into());
+        let l = TcpListener::bind(&nghe).map_err(|e| format!("Không mở được cổng {nghe}: {e}"))?;
+        println!("Xem ở cổng {nghe}");
         let w = c.clone();
         std::thread::spawn(move || l.incoming().flatten().for_each(|s| {
             let w = w.clone();

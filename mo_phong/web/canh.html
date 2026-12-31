@@ -1,0 +1,29 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cảnh mô phỏng</title>
+<style>
+:root{color-scheme:light dark;--n:#f4f5f7;--k:#fff;--c:#1d2330;--m:#667085;--v:#d9dde5;--a:#1f6feb}@media(prefers-color-scheme:dark){:root{--n:#12151b;--k:#1b2028;--c:#e8ebf1;--m:#98a2b3;--v:#2d3541;--a:#5b9bff}}
+*{box-sizing:border-box}body{margin:0;background:var(--n);color:var(--c);font:15px/1.5 system-ui,sans-serif}main{max-width:1500px;margin:auto;padding:16px;display:grid;gap:14px}h1{font-size:19px;margin:0}p{margin:0;color:var(--m)}
+.hinh{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(420px,100%),1fr))}figure{margin:0;background:var(--k);border:1px solid var(--v);border-radius:10px;overflow:hidden}figcaption{padding:8px 12px;font-size:14px;color:var(--m)}img{display:block;width:100%;height:auto;background:#0008}#h1{cursor:crosshair;touch-action:none}
+.hop{background:var(--k);border:1px solid var(--v);border-radius:10px;padding:12px;display:grid;gap:10px}.nut{display:flex;flex-wrap:wrap;gap:8px;align-items:center}button{font:inherit;padding:7px 13px;border-radius:8px;border:1px solid var(--v);background:transparent;color:inherit;cursor:pointer}button[aria-pressed=true]{background:var(--a);border-color:var(--a);color:#fff}
+.keo{display:grid;gap:8px 18px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}label{display:grid;grid-template-columns:84px 1fr 62px;gap:8px;align-items:center;font-size:14px}output{text-align:right;font-variant-numeric:tabular-nums}input[type=range]{width:100%}#loi{color:#d1433f;min-height:1.5em}
+</style>
+<main><h1>Cảnh mô phỏng: nền lưới, một tường, hai camera</h1><p>Đây là bàn tay của người thử, không phải hệ thống đo. Hai hình dưới là đúng những gì gửi cho hệ thống. Kéo vật ngay trên hình nhìn từ trên, hoặc dùng các thanh trượt.</p>
+<div class="hinh"><figure><img id="h0" src="xem0" alt="Hình camera nhìn ngang"><figcaption>Camera nhìn ngang, NV12 1640 × 1232, 30 khung mỗi giây</figcaption></figure><figure><img id="h1" src="xem1" alt="Hình camera nhìn từ trên" draggable="false"><figcaption>Camera nhìn từ trên, MJPG 1280 × 720, 30 khung mỗi giây</figcaption></figure></div>
+<div class="hop"><div class="nut" id="ten"></div><div class="keo" id="keo"></div><div class="nut"><button id="bo">Bỏ vật ra</button><button id="xao">Đặt lại ngẫu nhiên</button><span id="loi" role="status"></span></div></div></main>
+<script>
+const $=i=>document.getElementById(i),TEN={camera_mount:'Giá camera',but:'Bút',hop_tai_nghe:'Hộp tai nghe'},K=[['x','Ngang (x)',-90,90,1,'mm'],['y','Dọc (y)',-130,125,1,'mm'],['xoay','Xoay',-180,180,1,'°'],['cao','Nhấc cao',0,120,1,'mm'],['nghieng','Nghiêng đầu',-60,60,1,'°'],['lan','Lăn',-180,180,1,'°']];
+let chon='camera_mount',that=null,keo=null,cho=null,dang=false;
+for(const t in TEN){const b=document.createElement('button');b.textContent=TEN[t];b.onclick=()=>{chon=t;ve()};b.dataset.t=t;$('ten').append(b)}
+for(const [k,n,a,b,s] of K){const l=document.createElement('label');l.innerHTML=`<span>${n}</span><input type="range" id="k_${k}" min="${a}" max="${b}" step="${s}"><output id="o_${k}"></output>`;$('keo').append(l);l.querySelector('input').oninput=()=>{nhan();gui()}}
+const nhan=()=>{for(const [k,,,,,d] of K)$('o_'+k).textContent=(+$('k_'+k).value).toFixed(0)+' '+d};
+const ve=()=>{document.querySelectorAll('#ten button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.t==chon));const v=that&&that.vat[chon];for(const [k] of K)$('k_'+k).value=v?v[k]:0;nhan();$('bo').disabled=!v};
+async function goi(d,v){const r=await fetch(d,{method:'POST',body:JSON.stringify(v)}).then(r=>r.json()).catch(()=>({loi:'mất kết nối với cảnh'}));$('loi').textContent=r.loi||'';return r}
+async function gui(them){cho={ten:chon,...Object.fromEntries(K.map(([k])=>[k,+$('k_'+k).value])),truot:true,...them};if(dang)return;dang=true;while(cho){const v=cho;cho=null;await goi('dat',v)}dang=false}
+const lay=async()=>{that=await fetch('that').then(r=>r.json()).catch(()=>that)};
+$('bo').onclick=async()=>{await goi('bo',{ten:chon});await lay();ve()};$('xao').onclick=async()=>{await goi('xao',{});await lay();ve()};
+// điểm trên hình nhìn từ trên -> chỗ trên nền
+function nen(u,v){const c=that.cam[1],[f,,cx,cy]=c.K,[k1,k2]=c.D,X=(u-cx)/f,Y=(v-cy)/f;let x=X,y=Y;for(let i=0;i<12;i++){const r=x*x+y*y,g=1+r*(k1+r*k2);x=X/g;y=Y/g}const R=c.R,d=[0,1,2].map(i=>R[0][i]*x+R[1][i]*y+R[2][i]),s=-c.C[2]/d[2];return[c.C[0]+s*d[0],c.C[1]+s*d[1]]}
+const cho_=e=>{const r=$('h1').getBoundingClientRect();return nen((e.clientX-r.left)/r.width*1280,(e.clientY-r.top)/r.height*720)};
+$('h1').onpointerdown=async e=>{e.preventDefault();const id=e.pointerId;await lay();const p=cho_(e);let g=1e9,t=null;for(const n in that.vat){const v=that.vat[n],q=Math.hypot(v.x-p[0],v.y-p[1]);if(q<g){g=q;t=n}}if(g<65){chon=t;const v=that.vat[t];keo=[v.x-p[0],v.y-p[1]];ve();$('h1').setPointerCapture(id)}};
+$('h1').onpointermove=e=>{if(!keo)return;const p=cho_(e);$('k_x').value=p[0]+keo[0];$('k_y').value=p[1]+keo[1];nhan();gui()};$('h1').onpointerup=$('h1').onpointercancel=()=>{keo=null};
+lay().then(ve);
+</script></html>

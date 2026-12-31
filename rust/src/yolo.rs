@@ -25,6 +25,13 @@ const TEN_MINI: [&str; 3] = ["camera_mount", "but", "hop_tai_nghe"];
 const NGUONG_MINI: f32 = 0.46;
 /// Phần hình có thật của ảnh đã nắn (x0, y0, x1, y1), đúng như lúc train
 const VUNG: [usize; 4] = [188, 257, 1458, 971];
+/// Trọn góc nhìn: lấy phần dưới của hình, tỉ lệ 16:9, chỗ có mặt bàn và vật.
+const VUNG_TRON: [usize; 4] = [0, 309, 1640, 1232];
+
+/// Camera đang chạy trọn góc nhìn (TAM_GO_TRON=1) hay chỉ phần giữa.
+pub fn tron() -> bool {
+    std::env::var("TAM_GO_TRON").is_ok_and(|v| v == "1")
+}
 const NGUONG: f32 = 0.45;
 const TRUNG: f32 = 0.6;
 
@@ -86,7 +93,7 @@ impl Yolo {
 
     pub fn nhin(&mut self, a: &AnhYuv) -> Result<Vec<Thay>, String> {
         let [w, h, hang, so, goc, mw, mh] = self.co;
-        let [x0, y0, x1, y1] = VUNG;
+        let [x0, y0, x1, y1] = if tron() { VUNG_TRON } else { VUNG };
         if a.w < x1 || a.h < y1 {
             return Err("ảnh nhỏ hơn phần YOLO cần xem".into());
         }

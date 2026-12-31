@@ -96,6 +96,9 @@ def _tim_buoc(qa, wa, qb, wb, f):
     return f[k], d[k]
 
 
+NHIEU = 1200
+
+
 def tim_tho(anh, K, so_huong=4):
     """Tìm lưới từ đầu, không cần biết camera đặt ở đâu.
 
@@ -105,6 +108,8 @@ def tim_tho(anh, K, so_huong=4):
     d = _doan_thang(anh)
     if len(d) < 60:
         return []
+    if len(d) > NHIEU:                                              # lưới phủ kín hình thì có cả vạn đoạn: lấy bớt ngẫu nhiên, đủ để biết hướng và cỡ ô
+        d = d[np.random.default_rng(1).permutation(len(d))[:NHIEU]]
     Ki = np.linalg.inv(K)
     r1, r2 = (np.c_[d[:, i:i + 2], np.ones(len(d))] @ Ki.T for i in (0, 2))
     m = np.cross(r1, r2)

@@ -1,0 +1,62 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vị trí 3D và điểm gắp</title>
+<style>body{margin:0;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif}#h{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:4px}#h>div:not(#s){position:relative;aspect-ratio:16/9;overflow:hidden}img,svg{position:absolute;left:0;top:0;width:100%;height:100%}
+#c2{width:calc(100%*1640/1270);height:calc(100%*1232/714);left:calc(-100%*185/1270);top:calc(-100%*518/714)}/* camera ngang: hình 1640x1232, chỉ xem phần đưa cho mạng */
+#o3{background:#1b2026;touch-action:none;cursor:grab}#o3[hidden]{display:none}canvas{position:absolute;inset:0;width:100%;height:100%}#n3{position:absolute;left:10px;top:6px;color:#9aa4ae;font-size:14px}table{border-collapse:collapse;margin:6px 0}th,td{padding:3px 14px 3px 0;text-align:right;font-weight:400}th{color:#9aa4ae}th:first-child,td:first-child,td:last-child{text-align:left}
+#s{padding:8px 12px;overflow-x:auto;font-variant-numeric:tabular-nums}#f{font-weight:600}#t{color:#9aa4ae}#m{color:#ffe14d}b{color:var(--m)}i{font-style:normal;color:#9aa4ae}button{font:inherit;color:#eee;background:#222;border:1px solid #555;border-radius:6px;padding:8px 14px;margin:0 6px 6px 0;cursor:pointer}button[aria-pressed=true]{background:#eee;color:#111}</style>
+<div id="h"><div><img id="c" alt="Camera trên"><svg id="v" viewBox="0 0 1280 720"></svg></div><div><img id="c2" alt="Camera ngang"><svg id="v2" viewBox="185 518 1270 714"></svg></div><div id="o3" hidden><canvas id="k3"></canvas><span id="n3"></span></div>
+<div id="s"><button id="k0">Chỉ điểm gắp</button><button id="k1">Hiện khối</button><button id="cc">Cân chỉnh lại</button><div id="m"></div><div id="f"></div><div id="t">Đang nối</div><div id="b3"></div><div id="d"></div></div></div>
+<script>
+// Hai camera chạy liên tục và điểm gắp; nút chọn có vẽ khối hay không. Số tới lúc nào vẽ ngay lúc đó.
+// Xanh: gắp được. Vàng: chờ một chút là tự xong. Đỏ: đang có thứ cản, phải dọn hoặc đặt lại. Lý do ghi bằng chữ bên dưới.
+const $=i=>document.getElementById(i),so=(a,n=1)=>a.toFixed(n).replace('.',',').replace('-','−');
+let ba=null,khoi=localStorage.khoi=='1',cuoi=null;
+const chon=k=>{khoi=k;localStorage.khoi=k?'1':'0';$('k0').setAttribute('aria-pressed',!k);$('k1').setAttribute('aria-pressed',k);if(cuoi)hinh(cuoi)};$('k0').onclick=()=>chon(false);$('k1').onclick=()=>chon(true);
+const luong=(i,a)=>{const mo=()=>$(i).src=a+'?'+Date.now();$(i).onerror=()=>setTimeout(mo,2000);mo()};luong('c','luong_tren');luong('c2','luong_ngang');
+// từng phần của máy đang ra sao: camera nào hỏng, đã cân chỉnh chưa
+let TT={};const hoi=async()=>{try{TT=await(await fetch('trang_thai.json')).json();const l=[];
+ if(TT.ngang?.loi&&TT.ngang.loi!='chưa có hình')l.push('Camera ngang: '+TT.ngang.loi);if(TT.tren?.loi)l.push('Camera trên: '+TT.tren.loi);
+ if(TT.dang_can_chinh)l.push('Đang cân chỉnh hai camera, chừng nửa phút. Đừng chạm vào bàn');else if(TT.da_can_chinh===false)l.push('Chưa cân chỉnh được. '+(TT.can_chinh||''));
+ $('m').textContent=l.join(' · ')}catch(e){$('m').textContent='Mất nối với máy'}setTimeout(hoi,1500)};hoi();
+$('cc').onclick=()=>{if(confirm('Cân chỉnh lại từ đầu cả hai camera?\nNên dọn bớt vật trên bàn cho thấy rõ hai tờ lưới.'))fetch('can_chinh',{method:'POST'})};
+const mau=v=>v.gap_duoc?'#4ade80':['moi','doi','cho_do','so_moi'].includes(v.ma)?'#ffe14d':'#ff6b5e';
+const net=(v,i)=>{const m=mau(v),q=i?v.px_trai:v.px;let r='';if(khoi&&!ba)for(const k of v.khoi)if(k.px[i])r+=k.mat.map(f=>`<polygon points="${f.map(n=>k.px[i][n]).join(' ')}" fill="none" stroke="${m}" stroke-width="1.5"/>`).join('');
+ if(q){const[c,a,b]=q;r+=`<path d="M${a}L${b}" stroke="${m}" stroke-width="4"/>`+[a,b].map(p=>`<circle cx="${p[0]}" cy="${p[1]}" r="8" fill="${m}"/>`).join('')+`<circle cx="${c[0]}" cy="${c[1]}" r="6" fill="#e02020"/>`}return r};
+const vien3=i=>khoi&&ba?ba.vat.filter(v=>v.px).map(v=>v.px[i].map(q=>`<polygon points="${q.join(' ')}" fill="none" stroke="${v.chac?'#4cc9f0':'#8a949e'}" stroke-width="2"/>`).join('')).join(''):'';
+const hinh=j=>{$('v').innerHTML=vien3(0)+j.vat.map(v=>net(v,0)).join('');$('v2').innerHTML=vien3(1)+j.vat.map(v=>net(v,1)).join('')};chon(khoi);
+// chương trình khớp khối đang mở lại thì cổng trả lỗi và trình duyệt bỏ hẳn, không tự nối nữa: phải nối mới
+const noi=()=>{const E=new EventSource('gap');E.onmessage=ve;E.onerror=()=>{$('t').textContent='Mất nối, đang nối lại';cuoi=null;$('v').innerHTML=$('v2').innerHTML='';$('d').innerHTML='';if(E.readyState==2)setTimeout(noi,1500)}};
+const ve=e=>{const j=JSON.parse(e.data);
+ $('f').textContent=`Camera ngang ${j.fps_trai} fps · Camera trên ${TT.tren?.fps??0} fps`+` · Tính ${j.vong_giay} lần/giây · Trễ ${j.tuoi_ms??'?'} ms`;
+ $('t').textContent=!j.hop_le?'Chưa dùng được: '+j.ly_do:!j.usb?'Camera trên chưa thấy lưới':j.nhip?`Tính lại ${j.nhip} lần/giây, mỗi lần ${so(j.ms)} ms`:'Vật nằm yên, giữ nguyên số';
+ ba=j.ba_chieu||null;cuoi=j;hinh(j);bang3();ve3();
+ $('d').innerHTML=j.vat.map(v=>`<div style="--m:${mau(v)}"><b>${v.nhan}: ${v.gap_duoc?'gắp được':v.ly_do}</b><br>X ${so(v.x)}, Y ${so(v.y)}, Z ${so(v.z,v.nguon=='3D'?1:0)} mm${v.nguon=='3D'?(v.nam?' (vật nằm trên bàn)':` (vật cao hơn bàn ${so(v.cach_ban)} mm)`):''}, hướng ${so(v.goc,0)}°, mở ${so(v.mo)} mm <i>(sai ngang ±${so(v.sai_ngang,0)}, dọc ±${so(v.sai_doc,0)} mm${v.chieu_chac?'':', chưa chắc đầu nào'})</i></div>`).join('')};
+// ---- Vị trí 3D: nền và tường (tường vẽ đúng chỗ và độ cong đo được), khối ở đúng tư thế, bóng của khối trên nền và tường.
+// Lưới chuẩn: phủ kín khung, chân tường ở y = 150, nét đậm là x = 0, ba trục màu đứng ở gốc toạ độ. Giấy kẻ tay: đúng cỡ hai tờ giấy
+let DANG=null,qx=.62,qz=-.5,keo=null;const M3={camera_mount:[61,139,235],but:[52,190,110],hop_tai_nghe:[240,150,60]};
+fetch('khoi_3d.json').then(r=>r.ok?r.json():null).then(d=>{DANG=d;ve3()}).catch(()=>{});
+const nhan=(R,t,p)=>[0,1,2].map(i=>R[i][0]*p[0]+R[i][1]*p[1]+R[i][2]*p[2]+t[i]);
+const tuong=(x,z)=>{const h=ba.tuong,a=x/100,b=z/60;return (TT.luoi=='ke_tay'?148.5:150)+h[0]+h[1]*a+h[2]*b+h[3]*a*b+h[4]*b*b+h[5]*a*a+h[6]*a*b*b+h[7]*a*a*b+h[8]*b*b*b};
+const bang3=()=>{$('o3').hidden=!ba;if(!ba){$('b3').innerHTML='';return}
+ $('n3').textContent=ba.nhip?`3D ${ba.nhip} lần/giây · kéo để xoay`:'3D';
+ $('b3').innerHTML=(ba.ly_do?`<div style="color:#ffe14d">3D: ${ba.ly_do}</div>`:'')+(ba.vat.length?'<table><tr><th>Vị trí 3D (mm)<th>X<th>Y<th>Z tâm<th>Cách bàn<th>Đỉnh<th>Hướng<th>Nghiêng<th></tr>'+ba.vat.map(v=>`<tr style="color:${v.chac?'#eee':'#9aa4ae'}"><td>${v.nhan}`+(v.R?[v.x,v.y,v.z,v.do_ho,v.dinh].map(n=>`<td>${so(n)}`).join('')+`<td>${so(v.yaw,0)}°<td>${so(v.nghieng,0)}°`:'<td>–'.repeat(7))+`<td>${v.chac?(v.nam?'nằm trên bàn':'không sát bàn')+(v.yen?'':', đang dời'):v.ly_do}</tr>`).join('')+'</table>':'<i>3D: chưa thấy vật</i>')};
+const ve3=()=>{const c=$('k3');if(!ba||!c.clientWidth)return;const k=devicePixelRatio||1,W=c.width=c.clientWidth*k,H=c.height=c.clientHeight*k,g=c.getContext('2d'),cz=Math.cos(qz),sz=Math.sin(qz),cx=Math.cos(qx),sx=Math.sin(qx),f=H*1.6;
+ const C=p=>{const x=p[0],y=p[1]-30,z=p[2]-35,b=x*sz+y*cz;return[x*cz-y*sz,b*sx+z*cx,b*cx-z*sx+560]},G=q=>[W/2+q[0]*f/q[2],H/2-q[1]*f/q[2],q[2]],P=p=>G(C(p)),N=70;
+ const cat=(p,q)=>{const t=(N-p[2])/(q[2]-p[2]);return p.map((v,i)=>v+(q[i]-v)*t)};      // chỗ đường thẳng chui ra sau mắt nhìn thì cắt bớt
+ const net=(L,m,w=1)=>{g.strokeStyle=m;g.lineWidth=w*k;g.beginPath();for(const l of L){const q=l.map(C);for(let i=1;i<q.length;i++){let a=q[i-1],b=q[i];if(a[2]<N&&b[2]<N)continue;if(a[2]<N)a=cat(a,b);else if(b[2]<N)b=cat(b,a);a=G(a);b=G(b);g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1])}}g.stroke()};
+ const to=(L,m)=>{const q=L.map(C),r=[];q.forEach((b,i)=>{const a=q[(i+q.length-1)%q.length];if((a[2]<N)!=(b[2]<N))r.push(cat(a,b));if(b[2]>=N)r.push(b)});if(r.length<3)return;g.fillStyle=m;g.beginPath();r.map(G).forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fill()};
+ const co=ba.tuong,ch=TT.luoi!='ke_tay',[xa,ya,yb,xt,zt]=ch?[800,-600,150,800,600]:[95,-135,135,140,120],T=[],S=[],day=(a,b,n=ch?1:12)=>Array.from({length:n+1},(_,i)=>a+(b-a)*i/n),W3=(x,z)=>[x,tuong(x,z),z];
+ for(let x=-xa;x<=xa;x+=10)S.push([[x,ya,0],[x,yb,0]]);for(let y=ya;y<=yb;y+=10)S.push([[-xa,y,0],[xa,y,0]]);
+ to([[-xa,ya,0],[xa,ya,0],[xa,yb,0],[-xa,yb,0]],'#2a323b');net(S,ch?'#475462':'#51606e');
+ if(co){to([...day(-xt,xt).map(x=>W3(x,0)),...day(xt,-xt).map(x=>W3(x,zt))],'#313a45');for(let x=-xt;x<=xt;x+=10)T.push(day(0,zt).map(z=>W3(x,z)));for(let z=0;z<=zt;z+=10)T.push(day(-xt,xt).map(x=>W3(x,z)));net(T,ch?'#55636f':'#5d6d7c')}
+ if(ch){net([[[0,ya,0],[0,yb,0]],...(co?[[W3(0,0),W3(0,zt)]]:[])],'#93a5b6',2.4);const v=g.createRadialGradient(W/2,H/2,H*.5,W/2,H/2,W*.62);v.addColorStop(0,'#14181d00');v.addColorStop(1,'#14181dcc');g.fillStyle=v;g.fillRect(0,0,W,H)}
+ const[ox,oy]=ch?[0,0]:[-95,-135];net([[[ox,oy,0],[ox+40,oy,0]]],'#ff6b5e',3);net([[[ox,oy,0],[ox,oy+40,0]]],'#4ade80',3);net([[[ox,oy,0],[ox,oy,40]]],'#4c9ff0',3);
+ g.font=`${13*k}px system-ui`;for(const[p,s,m]of[[[ox+47,oy,0],'X','#ff6b5e'],[[ox,oy+49,0],'Y','#4ade80'],[[ox,oy,47],'Z','#4c9ff0']]){const q=P(p);g.fillStyle=m;g.fillText(s,q[0]-4*k,q[1]+4*k)}
+ if(!DANG)return;const V=ba.vat.filter(v=>v.R&&DANG[v.ten]),A=V.map(v=>DANG[v.ten].map(m=>({mat:m.mat,X:m.dinh.map(p=>nhan(v.R,v.t,p))})));
+ V.forEach((v,i)=>{for(const m of A[i])for(const t of m.mat){to(t.map(n=>[m.X[n][0],m.X[n][1],0]),'#12161a');if(co)to(t.map(n=>{const p=m.X[n];return[p[0],tuong(p[0],p[2]),p[2]]}),'#1a2027')}});
+ V.forEach(v=>{g.setLineDash([5*k,5*k]);net([[v.t,[v.t[0],v.t[1],0]]],'#c8d0d8',1.2);if(co)net([[v.t,[v.t[0],tuong(v.t[0],v.t[2]),v.t[2]]]],'#c8d0d8',1.2);g.setLineDash([])});
+ const F=[];V.forEach((v,i)=>{const m0=v.chac?M3[v.ten]||[200,200,200]:[120,128,136];for(const m of A[i]){const Q=m.X.map(P);for(const t of m.mat){const[a,b,d]=t.map(n=>Q[n]),n=(b[0]-a[0])*(d[1]-a[1])-(b[1]-a[1])*(d[0]-a[0]);if(n>=0)continue;const[p,q,r]=t.map(n=>m.X[n]),e=[0,1,2].map(i=>q[i]-p[i]),h=[0,1,2].map(i=>r[i]-p[i]),z=[e[1]*h[2]-e[2]*h[1],e[2]*h[0]-e[0]*h[2],e[0]*h[1]-e[1]*h[0]],l=Math.hypot(...z)||1,s=.62+.38*Math.max(-1,(z[2]*.75-z[1]*.5+z[0]*.3)/l/.95);F.push([(a[2]+b[2]+d[2])/3,[a,b,d],`rgb(${m0.map(c=>Math.round(c*s))})`])}}});
+ F.sort((a,b)=>b[0]-a[0]);for(const[,q,m]of F){g.fillStyle=g.strokeStyle=m;g.lineWidth=.7*k;g.beginPath();q.forEach((p,i)=>i?g.lineTo(p[0],p[1]):g.moveTo(p[0],p[1]));g.closePath();g.fill();g.stroke()}
+ V.forEach(v=>{const q=P([v.t[0],v.t[1],v.dinh+10]);g.fillStyle='#fff';g.textAlign='center';g.fillText(`${v.nhan}  X ${so(v.x,0)}  Y ${so(v.y,0)}  Z ${so(v.z)}`,q[0],q[1]);g.textAlign='left'})};
+$('o3').onpointerdown=e=>{keo=[e.clientX,e.clientY,qx,qz];$('o3').setPointerCapture(e.pointerId)};$('o3').onpointerup=()=>keo=null;$('o3').onpointermove=e=>{if(!keo)return;qz=keo[3]+(e.clientX-keo[0])*.008;qx=Math.min(1.5,Math.max(.05,keo[2]+(e.clientY-keo[1])*.008));ve3()};addEventListener('resize',()=>ve3());
+noi();
+</script></html>
