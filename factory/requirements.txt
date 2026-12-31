@@ -1,0 +1,12 @@
+# Sinh hình
+numpy<2
+scipy
+opencv-python-headless==4.11.0.86
+mujoco==3.17.0
+open3d
+# Chạy thử model
+onnxruntime
+# Train. PyTorch cài riêng cho đúng máy, xem README.md
+timm==1.0.32
+safetensors
+onnx

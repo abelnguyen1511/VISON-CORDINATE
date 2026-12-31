@@ -1,0 +1,25 @@
+{
+ "ten": "camera mount",
+ "don_vi": "mm",
+ "ngay": "2026-12-28",
+ "dai": 100.0,
+ "rong": 46.0,
+ "cao": 24.0,
+ "he_truc": "goc giua day, X theo canh dai, Z len, phia khe kep mach camera o +Y",
+ "nguon": "stereo_rig/gia_10do/gia_khe_10do.step",
+ "kiem": {
+  "do_tu_ban_ghi": [
+   100.3,
+   46.4,
+   24.5
+  ],
+  "thuoc_nguoi_dung": {
+   "dai": 98,
+   "cao": 24
+  },
+  "lech_mep_giua_mm": [
+   0.07,
+   0.29
+  ]
+ }
+}

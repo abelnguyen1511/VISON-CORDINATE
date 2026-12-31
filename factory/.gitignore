@@ -1,0 +1,6 @@
+# Hình (thật và giả lập), kết quả train, trọng số tải về: không đưa vào git
+/du_lieu/
+/ket_qua*/
+ket_qua_thu/
+tam/
+*.safetensors

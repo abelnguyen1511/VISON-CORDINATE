@@ -1,0 +1,36 @@
+{
+ "ten": "but",
+ "don_vi": "mm",
+ "ngay": "2026-12-28",
+ "dai": 123.0,
+ "rong": 10.0,
+ "cao": 10.0,
+ "da_do_thuoc": {
+  "dai": true,
+  "duong_kinh": false
+ },
+ "he_truc": "nam tren giay, goc giua day, X theo than but, dau kim o +X, Z len",
+ "doan_cach_dau_kim": {
+  "kim": [
+   0,
+   3.2
+  ],
+  "con_den": [
+   3.2,
+   12
+  ],
+  "than_trong": [
+   12,
+   42
+  ],
+  "nhan_den": [
+   42,
+   110
+  ],
+  "nut_trong": [
+   110,
+   123
+  ]
+ },
+ "nguon": "dung tay theo 2 anh nguoi dung gui, dai theo thuoc, vi tri tung doan do tu ban ghi"
+}

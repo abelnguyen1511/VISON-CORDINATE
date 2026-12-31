@@ -1,0 +1,14 @@
+{
+ "ten": "hop tai nghe", "don_vi": "mm", "ngay": "2026-12-28",
+ "dai": 61.0, "rong": 47.7, "cao": 24.2, "sai_so_uoc": 0.5, "da_do_thuoc": false,
+ "he_truc": "goc giua day, X theo canh dai, Y theo canh ngan, Z len; nap o phia +Y",
+ "khe_nap_y": 6.2,
+ "khi_dat_tren_ban": {"nghieng_do": 1.8, "dinh_cao": 24.8},
+ "nguon": "dung tu ban ghi 28/12/2026, 5 lan dat, 10 hinh",
+ "kiem": {
+  "to_giay_A4_do_ra": [210.1, 297.3], "to_giay_A4_chuan": [210, 297],
+  "giau_mot_lan_dat_con_lai_cho": {"dai": [61.05, 61.26], "rong": [47.62, 47.79], "cao": [24.17, 24.24]},
+  "vien_khoi_lech_hinh_bi_giau_giua": {"camera_trai": [0.05, 0.09], "camera_usb": [0.22, 0.38]},
+  "vach_mount_do_ra": 24.5, "vach_mount_thuoc": 24
+ }
+}

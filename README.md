@@ -7,6 +7,7 @@ cho AI điều khiển dưới dạng input đã chuẩn hoá. Chạy trọn tr�
 |---|---|
 | Biết đã làm tới đâu, chọn cách nào, vì sao | [LO_TRINH.md](LO_TRINH.md) |
 | Nối AI của mình vào | [docs/moc-3-input-cho-ai.md](docs/moc-3-input-cho-ai.md) |
+| Sinh hình giả lập, train và chạy model mini | [factory/README.md](factory/README.md) |
 
 ## Chạy
 
