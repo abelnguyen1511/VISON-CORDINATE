@@ -40,8 +40,8 @@ def nhan(m, f, cat=False):
 
 
 def cham(m, tep, nguong, cat=False):
-    ds, n, loi, dem, sot = {c: [] for c in range(3)}, Counter(), Counter(), Counter(), []
-    iou = {c: [] for c in range(3)}
+    ds, n, loi, dem, sot = {c: [] for c in range(len(TEN))}, Counter(), Counter(), Counter(), []
+    iou = {c: [] for c in range(len(TEN))}
     for f in tep:
         D, g = nhan(m, f, cat)
         doi = DOI.get(f.stem, []) if "gia_test" in str(f) else []
@@ -74,7 +74,7 @@ def cham(m, tep, nguong, cat=False):
             co = "<400" if dt < 400 else "400-1500" if dt < 1500 else ">1500"
             dem[f"{TEN[c]} {co} px"] += 1
             if dau:
-                dem["bút chĩa vào camera"] += 1
+                dem["vật thuôn chĩa vào camera"] += 1
             if j in con:
                 i = int(B[:, j].argmax()) if len(D) else -1
                 k = [i for i, d in enumerate(D) if d[1] == c and B[i, j] > .5]
@@ -102,9 +102,11 @@ def cham(m, tep, nguong, cat=False):
 
 if __name__ == "__main__":
     nguong = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] != "cat" else .45
-    if not any(hinh(t) for t in ("that_test", "gia_val", "gia_test")):
-        sys.exit("Chưa có hình để chấm: chạy sinh_hinh/tao.sh rồi train/chia_bo.py trước")
+    if not any(hinh(t) for t in ("that_val", "that_test", "gia_val", "gia_test")):
+        sys.exit("Chưa có hình để chấm: chạy factory.py chay trước, và đặt BO_HINH là thư mục tác vụ")
     m = mo(sys.argv[1]).cuda()
+    if m.tam.out_channels != len(TEN):
+        sys.exit(f"Model biết {m.tam.out_channels} vật nhưng bộ hình khai {len(TEN)} ({', '.join(TEN)}): xem lại vat.txt")
     ra = {}
     for t in ("that_val", "that_test", "gia_val", "gia_test", "that_train", "gia_train"):
         h = hinh(t)

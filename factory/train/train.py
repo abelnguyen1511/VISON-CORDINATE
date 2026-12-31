@@ -18,8 +18,8 @@ import torch
 import torch.nn as nn
 
 from cham_ky import cham
-from du_lieu import Bo, gom, hinh
-from mang import MangVien, mat_mat, mo, nap_than
+from du_lieu import TEN, Bo, gom, hinh
+from mang import MangVien, lay_lai, mat_mat, nap_than
 
 
 def gom_ong(b):
@@ -38,7 +38,7 @@ def diem(m, tep):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--ra", type=Path, required=True)
-    p.add_argument("--than", required=True)
+    p.add_argument("--than", help="thân ImageNet; không cần nếu có --hoc_tiep_tu")
     p.add_argument("--hoc_tiep_tu", type=Path, help="lấy trọng số của một bản đã train (như ../model/mini.pt) làm điểm xuất phát")
     p.add_argument("--epochs", type=int, default=56)
     p.add_argument("--batch", type=int, default=8)
@@ -63,13 +63,20 @@ if __name__ == "__main__":
         tep = hinh("that_train") * 4 + hinh("gia_train")
         kiem = {t: q for t, q in {"thật": (.25, hinh("that_val")), "giả": (.75, hinh("gia_val"))}.items() if q[1]}      # 39 vật thật và 335 vật giả: tập nhỏ nhiễu hơn nên nhẹ hơn
     if not tep or not all(f for _, f in kiem.values()) or not kiem:
-        raise SystemExit("Chưa có hình: chạy sinh_hinh/tao.sh rồi train/chia_bo.py trước (cần cả gia_train lẫn gia_val)")
+        raise SystemExit("Chưa có hình: đặt hình vào that_train và that_val của tác vụ, hoặc sinh hình bằng factory.py chay")
+    print(f"{len(TEN)} vật: {', '.join(TEN)} | {len(tep)} lượt hình một vòng | chấm trên: {', '.join(kiem)}", flush=True)
+    la = {int(l.split()[0]) for f in dict.fromkeys(tep + [f for _, q in kiem.values() for f in q]) for l in (f.parents[1] / "labels" / f"{f.stem}.txt").read_text().splitlines()} - set(range(len(TEN)))
+    if la:
+        raise SystemExit(f"nhãn có lớp {sorted(la)} nhưng chỉ khai {len(TEN)} vật: sửa vat.txt")
     if a.it:
         tep, kiem = tep[::max(1, len(tep) // a.it)], {t: (h, f[::max(1, len(f) // a.it)]) for t, (h, f) in kiem.items()}
-    m = MangVien(than=a.co)
-    nap_than(m, a.than)
+    m = MangVien(lop=len(TEN), than=a.co)
+    if a.than:
+        nap_than(m, a.than)
+    elif not a.hoc_tiep_tu:
+        raise SystemExit("cần --than hoặc --hoc_tiep_tu")
     if a.hoc_tiep_tu:
-        m.load_state_dict(mo(a.hoc_tiep_tu).state_dict())
+        print("học tiếp từ", a.hoc_tiep_tu, "| vật mới:", ", ".join(lay_lai(m, a.hoc_tiep_tu, TEN)) or "không có")
     m = m.cuda().to(memory_format=torch.channels_last)
     than = {id(q) for q in m.than.parameters()}
     nhom = {}
@@ -135,7 +142,7 @@ if __name__ == "__main__":
             dong += f"\n    điểm chọn {tb:.4f}"
             if tb > nhat:
                 nhat = tb
-                torch.save(dict(e=e.state_dict(), than=a.co, ep=ep + 1), a.ra / "tot.pt")
+                torch.save(dict(e=e.state_dict(), than=a.co, ten=TEN, ep=ep + 1), a.ra / "tot.pt")
         print(dong, flush=True)
         with open(a.ra / "nhat_ky.txt", "a") as g:
             g.write(dong + "\n")

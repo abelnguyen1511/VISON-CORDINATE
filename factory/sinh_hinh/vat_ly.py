@@ -16,7 +16,11 @@ def _lang_tru(P, z0, z1):
 
 
 def manh_loi(dich):
-    """tên -> [mảnh lồi]: mảng điểm (mm, hệ của khoi.obj) hoặc ('tru', r, x0, x1, cao trục)."""
+    """Vật thường: một bao lồi (vật khác không chui được vào chỗ lõm của nó). Trả về tên -> [mảnh lồi]: mảng điểm (mm, hệ của khoi.obj) hoặc ('tru', r, x0, x1, cao trục)."""
+    from vat_dich import GOC_BA, TEN
+    ra = {t: [_bao(dich.V[t])] for t in TEN if t not in GOC_BA}
+    if "hop_tai_nghe" in TEN:
+        ra["hop_tai_nghe"] = [_bao(dich.V["hop_tai_nghe"])]
     m = [_lang_tru([(-50, -23), (50, -23), (50, 23), (-50, 23)], 0, 3), _lang_tru([(-17.4, 8.7), (17.4, 8.7), (17.4, 11.7), (-17.4, 11.7)], 3, 24)]
     for s in (1, -1):
         d = np.array([s, 1])
@@ -28,13 +32,16 @@ def manh_loi(dich):
               np.r_[np.c_[np.array([(29.4, -13.5), (26.1, -13.0), (32.5, 6.1), (29.5, 6.6)]) * d, np.full(4, 3.0)], np.c_[np.array([(32.4, 5.6), (29.4, 6.1)]) * d, np.full(2, 23.4)]]]
     a = np.arange(16) * np.pi / 8
     con = np.concatenate([np.c_[np.full(16, 61.5 - s), r * np.cos(a), 5 + r * np.sin(a)] for s, r in ((0, .3), (1.6, 1.0), (4, 2.1), (12.4, 4.6))])
-    V = dich.V["hop_tai_nghe"]
+    return ra | {"camera_mount": m, "but": [("tru", 5.0, -61.5, 49.1, 5.0), con]}
+
+
+def _bao(V):
     v = V[ConvexHull(V).vertices]
     k = np.random.default_rng(0).choice(len(v), min(len(v), 420), replace=False)
     # giữ đủ điểm cực theo nhiều hướng để bao lồi không hụt
     h = np.random.default_rng(1).normal(size=(900, 3)); h /= np.linalg.norm(h, axis=1, keepdims=True)
     k = np.unique(np.r_[k, (v @ h.T).argmax(0), (v @ np.r_[np.eye(3), -np.eye(3)].T).argmax(0)])
-    return {"camera_mount": m, "but": [("tru", 5.0, -61.5, 49.1, 5.0), con], "hop_tai_nghe": [v[k]]}
+    return v[k]
 
 
 mujoco.set_mju_user_warning(lambda t: None)                     # không ghi MUJOCO_LOG.TXT; mô phỏng hỏng thì San.hong báo
@@ -67,8 +74,9 @@ class San:
                     g.append(f'<geom type="mesh" mesh="m{i}" pos="0 0 0"/>')
                     i += 1
             # quán tính: lấy hộp bao cho gọn, trọng tâm lấy đúng từ lưới
-            c, m = s.tam[t] / 10, KL[t]
-            d = {"camera_mount": (10, 4.6, 1.8), "but": (12.3, 1, 1), "hop_tai_nghe": (6.1, 4.8, 2.4)}[t]
+            c, m = s.tam[t] / 10, KL[t] if t in KL else float(dich.z[t + "_nang"])
+            d = {"camera_mount": (10, 4.6, 1.8), "but": (12.3, 1, 1), "hop_tai_nghe": (6.1, 4.8, 2.4)}.get(t)
+            d = np.maximum(np.ptp(dich.V[t], 0) / 10, .3) if d is None else d
             I = [m / 12 * (d[1] ** 2 + d[2] ** 2), m / 12 * (d[0] ** 2 + d[2] ** 2), m / 12 * (d[0] ** 2 + d[1] ** 2)]
             than.append(f'<body name="v{j}" pos="0 0 {200 + 40 * j}"><freejoint/><inertial pos="{_s(c)}" mass="{m}" diaginertia="{_s(I)}"/>{"".join(g)}</body>')
         yen = []

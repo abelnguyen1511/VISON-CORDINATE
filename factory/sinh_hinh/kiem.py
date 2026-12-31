@@ -14,7 +14,7 @@ import numpy as np
 from canh import CAM, IT_NHAT, MOI_TRUONG, RIENG, TI_IT_NHAT
 from tao import RA, TAP, ghi
 from thuc import THAT, so_sanh
-from vat_dich import TEN
+from vat_dich import LA_BA, TEN
 from xem import bang
 
 W, H = 640, 360
@@ -109,26 +109,26 @@ if __name__ == "__main__":
             for v in t["vat"]:
                 ann.append(dict(id=len(ann) + 1, image_id=i + 1, category_id=v["lop"], segmentation=v["da_giac"], area=v["thay_px"], bbox=v["hop"], iscrowd=0, visible_fraction=v["ti_le_thay"]))
         ghi(ra / f"coco_{tap}.json", json.dumps(dict(images=img, annotations=ann, categories=[dict(id=i, name=n) for i, n in enumerate(TEN)])).encode())
-    ghi(ra / "data.yaml", f"path: {ra}\ntrain: images/train\nval: images/val\ntest: images/test\nnames:\n  0: camera_mount\n  1: but\n  2: hop_tai_nghe\n".encode())
+    ghi(ra / "data.yaml", f"path: {ra}\ntrain: images/train\nval: images/val\ntest: images/test\nnames:\n".encode() + "".join(f"  {i}: {n}\n" for i, n in enumerate(TEN)).encode())
 
     tk = dict(so_loi=len(loi), loi=loi[:50], hinh_trung_byte=trung, cap_hinh_gan_nhu_trung=gan, hai_hinh_giong_nhau_nhat_lech_muc_xam=gan_nhat, so_hinh={})
     for tap in TAP:
         S = [t for t in T if t["tap"] == tap]
         V = [(t, v) for t in S for v in t["vat"]]
-        but = [v for t, v in V if v["lop"] == 1 and t["goc"] != "tren"]
+        but = [v for t, v in V if "doi_3d" in v and t["goc"] != "tren"]      # bút và các vật thuôn dài khác
         n = max(len(but), 1)
         tk["so_hinh"][tap] = dict(
-            hinh=len(S), vat={TEN[c]: sum(v["lop"] == c for _, v in V) for c in range(3)}, goc=dem(t["goc"] for t in S),
-            vat_theo_goc={g: {TEN[c]: sum(v["lop"] == c and t["goc"] == g for t, v in V) for c in range(3)} for g in CAM},
+            hinh=len(S), vat={TEN[c]: sum(v["lop"] == c for _, v in V) for c in range(len(TEN))}, goc=dem(t["goc"] for t in S),
+            vat_theo_goc={g: {TEN[c]: sum(v["lop"] == c and t["goc"] == g for t, v in V) for c in range(len(TEN))} for g in CAM},
             moi_truong={f"{k} {MOI_TRUONG[k]}": c for k, c in sorted(Counter(t["moi_truong"] for t in S).items())}, den=dem(t["den"] for t in S),
             so_vat_dat_moi_hinh=dem(t["so_dat"] for t in S), hinh_khong_dat_vat=sum(t["so_dat"] == 0 for t in S), hinh_khong_nhan=sum(not t["vat"] for t in S),
             hinh_co_tay_nguoi=sum(any(":tay" in x or ":gang" in x for x in t["tay"]) for t in S), hinh_co_tay_kep=sum(any("robot" in x for x in t["tay"]) for t in S), hinh_co_tam_phu=sum("phu" in t["tay"] for t in S),
             vat_bi_che_hoac_cat_tren_5pt=sum(v["ti_le_thay"] < .95 for _, v in V), vat_thay_duoi_nua=sum(v["ti_le_thay"] < .5 for _, v in V),
             vat_nam_tren_vat_khac_hoac_do=sum(v["cach"] != "cam" and v["day"] > 1.5 for _, v in V), vat_cham_vat_dich_khac=sum(bool(v["cham_voi"]) for _, v in V), vat_nghieng=sum(v["cach"] != "cam" and v["mat"] == "nghieng" for _, v in V), vat_cam_treo=sum(v["cach"] == "cam" for _, v in V),
-            vat_bo_nhan={TEN[c]: dict(bi_che_het=sum(v["lop"] == c and v["thay_px"] == 0 for t in S for v in t["bo"]), qua_nho=sum(v["lop"] == c and v["thay_px"] > 0 for t in S for v in t["bo"])) for c in range(3)},
-            mat_dat={TEN[c]: dem(v["mat"] if v["cach"] != "cam" else "cam" for _, v in V if v["lop"] == c) for c in range(3)},
+            vat_bo_nhan={TEN[c]: dict(bi_che_het=sum(v["lop"] == c and v["thay_px"] == 0 for t in S for v in t["bo"]), qua_nho=sum(v["lop"] == c and v["thay_px"] > 0 for t in S for v in t["bo"])) for c in range(len(TEN))},
+            mat_dat={TEN[c]: dem(v["mat"] if v["cach"] != "cam" else "cam" for _, v in V if v["lop"] == c) for c in range(len(TEN))},
             but_nhin_tu_ban=len(but), but_dau_doi_3d_25=sum(v["doi_3d"] <= 25 for v in but), ti_le_but_dau_doi_3d_25=round(sum(v["doi_3d"] <= 25 for v in but) / n, 3),
-            but_dau_doi_ngang_25=sum(v["doi_ngang"] <= 25 for v in but), ti_le_but_dau_doi_ngang_25=round(sum(v["doi_ngang"] <= 25 for v in but) / n, 3), but_dau_doi_huong_ngoi_ve_camera=sum(v["doi_3d"] <= 25 and v["dau_toi"] for v in but))
+            but_dau_doi_ngang_25=sum(v["doi_ngang"] <= 25 for v in but), ti_le_but_dau_doi_ngang_25=round(sum(v["doi_ngang"] <= 25 for v in but) / n, 3), but_dau_doi_huong_ngoi_ve_camera=sum(v["doi_3d"] <= 25 and v.get("dau_toi", False) for v in but))
     dat = [v for t in T for v in t["vat"] + t["bo"] if v["cach"] != "cam"]
     cam_ = [v for t in T for v in t["vat"] + t["bo"] if v["cach"] == "cam"]
     tk["vat_ly"] = dict(lun_vao_nhau_mm=dict(trung_vi=float(np.median([v["lun"] for v in dat])), p99=round(float(np.percentile([v["lun"] for v in dat], 99)), 3), lon_nhat=max(v["lun"] for v in dat)), thap_hon_ban_mm=round(-min(v["day"] for v in dat), 2),
@@ -138,11 +138,11 @@ if __name__ == "__main__":
     tk["moi_truong_rieng"] = {t: sorted({x["moi_truong"] for x in T if x["tap"] == t} - {x["moi_truong"] for x in T if x["tap"] == "train"}) for t in ("val", "test")}
     tk["moi_truong_rieng_dung_cho"] = all(all(x["tap"] == t for x in T if x["moi_truong"] == m) for t, m in RIENG.items())
     for ten, i in (("iou_yolo_voi_anh_so_hieu", 1), ("iou_coco_voi_anh_so_hieu", 2)):
-        tk[ten] = {TEN[c]: pc([v[i] for r in R for v in r[4] if v[0] == c]) for c in range(3)}
+        tk[ten] = {TEN[c]: pc([v[i] for r in R for v in r[4] if v[0] == c]) for c in range(len(TEN))}
     tk["nhan_iou_yolo_duoi_0.9"] = dict(so=sum(v[1] < .9 for r in R for v in r[4]), co_trung_vi_px=int(np.median([v[3] for r in R for v in r[4] if v[1] < .9] or [0])))
     S = [r[5] for r in R if r[5]]
     tk["hinh_gan_den_kit_hoac_chay_trang"] = sum(m < 12 or m > 243 or s < 4 for m, s in S)
-    tk["so_voi_hinh_that_train"] = so_sanh(ra, T) if (THAT / "labels").exists() else "không có hình thật để so"
+    tk["so_voi_hinh_that_train"] = so_sanh(ra, T) if LA_BA and (THAT / "labels").exists() else "không có hình thật để so"
     ghi(ra / "thong_ke.json", json.dumps(tk, ensure_ascii=False, indent=1).encode())
 
     g = np.random.default_rng(5)
@@ -155,7 +155,7 @@ if __name__ == "__main__":
         import doi_chieu
         c = [T[j] for j in g.choice(len(T), min(o.doi_chieu, len(T)), replace=False)]
         r = doi_chieu.chay(ra, [(t["tap"], t["k"]) for t in c])
-        tk["doi_chieu_open3d"] = dict(so_hinh=len(r), dung_lai_trung_khit_tep_da_luu=sum(x[1] for x in r), iou={TEN[c]: pc([v for x in r for l, v in x[2] if l == c]) for c in range(3)})
+        tk["doi_chieu_open3d"] = dict(so_hinh=len(r), dung_lai_trung_khit_tep_da_luu=sum(x[1] for x in r), iou={TEN[c]: pc([v for x in r for l, v in x[2] if l == c]) for c in range(len(TEN))})
         ghi(ra / "thong_ke.json", json.dumps(tk, ensure_ascii=False, indent=1).encode())
     so = {t: v["hinh"] for t, v in tk["so_hinh"].items()}
     import doc_truoc

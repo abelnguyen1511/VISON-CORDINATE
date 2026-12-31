@@ -6,18 +6,18 @@ import timm
 import torch
 from safetensors.torch import load_file
 
-from du_lieu import RONG, CAO, Bo, gom, hinh
+from du_lieu import RONG, CAO, TEN, Bo, gom, hinh
 from mang import BUOC, DL, K, TB, MangVien, mat_mat, nap_than
 
 ten = sys.argv[2] if len(sys.argv) > 2 else "repvgg_a1"
 torch.manual_seed(0)
 goc = timm.create_model(ten, pretrained=False, features_only=True, out_indices=(1, 2, 3)).eval()
 goc.load_state_dict({k.replace("stages.", "stages_"): v for k, v in load_file(sys.argv[1]).items() if "stages.3" not in k and "head" not in k}, strict=False)
-m = MangVien(than=ten)
+m = MangVien(lop=len(TEN), than=ten)
 nap_than(m, sys.argv[1])
-bo = Bo(hinh("gia_train"), dan=1.)
+bo = Bo(hinh("gia_train") or hinh("that_train"), dan=1.)
 if not len(bo):
-    sys.exit("Chưa có hình: chạy sinh_hinh/tao.sh rồi train/chia_bo.py trước")
+    sys.exit("Chưa có hình: chạy factory.py chay trước, và đặt BO_HINH là thư mục tác vụ")
 lo = gom([bo[i % len(bo)] for i in (0, 7, 30)])            # loss và đạo hàm trên hình thật sự, có dán che; và một lô không có vật nào
 rong = {k: v[:0] if k != "phu" else v * 0 for k, v in lo[1].items()}
 m.train(), m.than.eval()

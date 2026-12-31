@@ -15,7 +15,7 @@ import van
 import vat_ly
 import ve
 from tay import Kho
-from vat_dich import TEN, Dich
+from vat_dich import GOC_BA, LA_BA, TEN, Dich
 from ve import vat_lieu
 
 cv2.setNumThreads(1)
@@ -188,7 +188,9 @@ def the_nam(X, g, ten, yaw=None):
     if ten == "but":
         return h.quay(0, 0, yaw) @ h.quay(g.uniform(0, 360))
     M = X.D.mat[ten]
-    p = TS_MAT[ten][:len(M)]
+    if not len(M):                                               # vật tròn, không có mặt nào nằm vững
+        return h.quay(0, 0, yaw) @ h.quay(*g.uniform(0, 360, 2))
+    p = TS_MAT[ten][:len(M)] if ten in TS_MAT else np.sqrt(M[:, 3] * M[:, 4]) + .05 * np.sqrt(M[:, 3] * M[:, 4]).max()
     i = int(g.choice(len(M), p=p / p.sum()))
     return h.quay(0, 0, yaw) @ quay_tu(M[i, :3], (0, 0, -1))
 
@@ -244,6 +246,9 @@ def tha_vat(X, g, cam, S, xa, mep_ts=.10):
             if ten == "but" and cam.goc != "tren" and g.random() < (.66 if cam.goc == "phai" else .40):
                 yaw = np.degrees(np.arctan2(q[1] - cam.C[1], q[0] - cam.C[0])) + g.uniform(-24, 24) + 180 * g.integers(2)
             R = the_nam(X, g, ten, yaw)
+            if ten not in GOC_BA and X.D.dai[ten] is not None and cam.goc != "tren" and g.random() < .45:      # vật thuôn: xoay cho chĩa về camera
+                a = R @ X.D.dai[ten]
+                R = h.quay(0, 0, np.degrees(np.arctan2(q[1] - cam.C[1], q[0] - cam.C[0]) - np.arctan2(a[1], a[0])) + g.uniform(-24, 24) + 180 * g.integers(2)) @ R
             if ten == "but" and kieu == "chong" and g.random() < .7:  # cho một đầu gác lên vật kia
                 R = h.quay(0, 0, np.degrees(np.arctan2(R[1, 0], R[0, 0]))) @ h.quay(0, g.choice([-1, 1]) * g.uniform(10, 34)) @ h.quay(g.uniform(0, 360))
                 q = q + R[:2, 0] / np.linalg.norm(R[:2, 0]) * g.choice([-1, 1]) * g.uniform(15, 50)
@@ -315,6 +320,8 @@ def the_cam(X, g, cam, S, j, xa):
         else:
             R = the_nam(X, g, ten)
             R = h.quay(*(g.normal(0, 32, 2) if g.random() < .8 else g.uniform(-180, 180, 2)), g.uniform(0, 360)) @ R
+            if ten not in GOC_BA and X.D.dai[ten] is not None and cam.goc != "tren" and g.random() < .5:
+                R = quay_tu(R @ X.D.dai[ten], d * g.choice([-1, 1]) + g.normal(0, .16, 3)) @ R
         t = G - R @ X.giua[ten]
         thap = float((X.D.V[ten] @ R.T)[:, 2].min() + t[2])
         if thap < 3:
@@ -329,8 +336,11 @@ def the_cam(X, g, cam, S, j, xa):
 
 
 # ---------------- tay ----------------
-def cho_kep(g, ten):
+def cho_kep(g, ten, X):
     """Chỗ có thể kẹp trên vật: (tâm, trục kẹp, bề rộng) trong hệ của vật."""
+    if ten not in GOC_BA:
+        q = X.D.kep[ten][int(g.integers(len(X.D.kep[ten])))]
+        return q[:3], q[3:6], float(q[6])
     k = g.random()
     if ten == "but":
         x, a = 61.5 - g.uniform(18, 112), g.uniform(0, 2 * np.pi)
@@ -376,10 +386,16 @@ def _duoc(T, R, t, cam, diem):
 def tay_cam(X, g, vt, cam, ten, R, t, khac):
     """Tay hoặc tay kẹp đang cầm vật ở thế (R, t). khac: điểm mẫu của mọi thứ còn lại."""
     P = X.diem[ten] @ R.T + t
-    robot = g.random() < .24
+    robot, T = g.random() < .24, None
+    if ten not in GOC_BA and not any(min(abs(w - q) for q in (2, 3, 5, 10, 24, 48)) <= 1.1 for w in X.D.kep[ten][:, 6]):
+        robot = True
     for thu in range(70):
-        c, n, w = cho_kep(g, ten)
-        if thu % 6 == 0:
+        c, n, w = cho_kep(g, ten, X)
+        if ten not in GOC_BA and not robot:                      # kho tay người chỉ có vài bề rộng kẹp
+            if min(abs(w - q) for q in (2, 3, 5, 10, 24, 48)) > 1.1:
+                continue
+            T = X.tay.nguoi(vt, w) if T is None or abs(T.w - w) > 1.3 else T
+        elif thu % 6 == 0:
             T = X.tay.robot(vt, w) if robot else X.tay.nguoi(vt, w)
         if abs(T.w - w) > 1.3:
             continue
@@ -540,9 +556,16 @@ def bo_cuc(X, g, vt, cam, mt):
     if any(np.linalg.norm(m.V.reshape(-1, 3) - cam.C, axis=1).min() < 80 for m in la):
         return None
     p = np.array([.36, .40, .24])
-    vat = [TEN[i] for i in g.choice(3, so, replace=g.random() < .10, p=p)] if so else []
+    if LA_BA:
+        vat = [TEN[i] for i in g.choice(3, so, replace=g.random() < .10, p=p)] if so else []
+    else:                                                        # mỗi loại vật có cơ hội như nhau; tác vụ ít loại thì đôi khi có hai, ba cái cùng loại
+        if so > len(TEN) and g.random() < .6:
+            so = len(TEN)
+        vat = [TEN[i] for i in g.choice(len(TEN), so, replace=so > len(TEN) or g.random() < .10)] if so else []
     S = vat_ly.San(X.loi, vat, cc, ma_sat=g.uniform(.3, .6), dich=X.D) if so else None
     cam_j = int(g.integers(so)) if so and g.random() < .24 else -1
+    if cam_j >= 0 and vat[cam_j] not in GOC_BA and not len(X.D.kep[vat[cam_j]]):      # không có chỗ nào kẹp nổi thì không cầm
+        cam_j = -1
     cach = {}
     if so:
         S.can = [j for j in range(so) if j != cam_j]
@@ -642,7 +665,10 @@ def dung(X, tap, k, chup=True):
             nghieng = float(np.degrees(np.arcsin(np.clip(abs(R[2, 0]), 0, 1))))
             r.update(doi_ngang=round(a, 1), doi_3d=round(c3, 1), nghieng=round(nghieng, 1), dau_toi=bool((G - cam.C) @ R[:, 0] < 0), mat="nam" if nghieng < 2 else "nghieng")
         else:
-            M = X.D.mat[ten][:, :3] @ R.T
+            if X.D.dai[ten] is not None:
+                a, c3 = goc_doi(cam, G, R @ X.D.dai[ten])
+                r.update(doi_ngang=round(a, 1), doi_3d=round(c3, 1))
+            M = X.D.mat[ten][:, :3] @ R.T if len(X.D.mat[ten]) else np.array([[0, 0, -1.0]])
             i = int(M[:, 2].argmin())
             ng = float(np.degrees(np.arccos(np.clip(-M[i, 2], -1, 1))))
             r.update(nghieng=round(ng, 1), mat=i if ng < (2.5 if ten == "camera_mount" else 8) else "nghieng")    # hộp cong nên thế nằm yên lệch vài độ so với mặt bao lồi

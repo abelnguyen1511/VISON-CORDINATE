@@ -127,11 +127,28 @@ def nap_than(m, tep):
 def mo(tep):
     """Mở tot.pt. Bản 1 không có nhánh phụ (chỉ dùng lúc train) nên thiếu nó thì vẫn nhận, thiếu thứ khác thì báo lỗi."""
     s = torch.load(tep, map_location="cpu", weights_only=True)
-    m = MangVien(than=s["than"])
+    m = MangVien(lop=len(s["e"]["tam.bias"]), than=s["than"])
+    m.ten_lop = s.get("ten")                                                  # tên vật ghi lúc train; bản cũ không có
     k = m.load_state_dict(s["e"], strict=False)
     if k.unexpected_keys or any(not q.startswith("phu.") for q in k.missing_keys):
         raise ValueError(f"không khớp: {k}")
     return m.eval()
+
+
+def lay_lai(m, tep, ten):
+    """Chép trọng số của một bản đã train sang m. Lớp ra điểm từng vật chép theo tên: vật cũ dùng lại, vật mới học từ đầu. Trả về tên các vật mới."""
+    g, d = mo(tep), m.state_dict()
+    if g.ten != m.ten:
+        raise SystemExit(f"{tep} dùng thân {g.ten}, đang train {m.ten}")
+    cu, k = g.ten_lop or ["camera_mount", "but", "hop_tai_nghe"], g.state_dict()
+    for t in ("tam.weight", "tam.bias", "phu.weight", "phu.bias"):
+        q = torch.randn_like(d[t]) * .01 if t.endswith("weight") else torch.full_like(d[t], -4.6)
+        for i, n in enumerate(ten):
+            if n in cu:
+                q[i] = k[t][cu.index(n)]
+        k[t] = q
+    m.load_state_dict(k)
+    return [n for n in ten if n not in cu]
 
 
 def mat_mat(ra, n):

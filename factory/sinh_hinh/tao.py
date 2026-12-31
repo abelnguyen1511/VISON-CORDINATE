@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Sinh bộ dữ liệu giả lập mount / bút / hộp tai nghe. Chạy lại thì làm tiếp phần còn thiếu.
+"""Sinh hình giả lập. Chạy lại thì làm tiếp phần còn thiếu. factory.py gọi tệp này rồi gọi kiem.py.
 
-    tao.sh                      (đủ 2900 hình, rồi gộp và kiểm)
-    tao.py --ra <thư mục> --so 2500 200 200 --tien_trinh 4 [--gioi_han N]
+    VAT="ten1 ten2" tao.py --ra <thư mục> --so 1000 100 100 --tien_trinh 4 [--gioi_han N]
 """
 import argparse
 import json
@@ -67,6 +66,12 @@ if __name__ == "__main__":
     p.add_argument("--gioi_han", type=int, default=0, help="chỉ làm N hình đầu còn thiếu (để thử)")
     o = p.parse_args()
     ra = Path(o.ra).resolve()
+    ra.mkdir(parents=True, exist_ok=True)
+    from vat_dich import TEN
+    ds = ra / "vat.txt"
+    if ds.exists() and ds.read_text().split() != list(TEN):
+        sys.exit(f"{ra} đang chứa hình của: {', '.join(ds.read_text().split())}. Đổi vật thì ghi ra thư mục khác.")
+    ds.write_text("\n".join(TEN) + "\n")
     for tap in TAP:
         for d in ("images", "labels", "id", "meta"):
             (ra / d / tap).mkdir(parents=True, exist_ok=True)

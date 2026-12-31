@@ -7,7 +7,8 @@ import numpy as np
 import torch
 
 G = Path(os.environ.get("BO_HINH", Path(__file__).resolve().parents[1] / "du_lieu"))      # chia_bo.py dựng ra; để chỗ khác thì đặt BO_HINH
-TEN = ["mount", "but", "hop"]
+_t = G / "vat.txt"                                                             # tên các vật, mỗi dòng một tên, theo đúng số lớp trong nhãn. Không có tệp này: ba vật gốc
+TEN = [l.strip() for l in _t.read_text().splitlines() if l.strip()] if _t.exists() else ["camera_mount", "but", "hop_tai_nghe"]
 RONG, CAO, DEM, BUOC = 640, 384, 12, 8
 O_VAT, D_MEP, D_TRONG, D_NGOAI = 25, 384, 256, 384                            # mỗi vật: số ô được chọn làm tâm; số điểm chấm viền ở sát mép, trong lòng, bên ngoài
 hinh = lambda t: sorted((G / t / "images").glob("*.jpg"))

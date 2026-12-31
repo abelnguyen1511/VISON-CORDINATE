@@ -23,8 +23,13 @@ def bien_do(m, tep):
     print(f"biên độ lớn nhất {L[t]:.0f} ở {t}; mặt nạ {L['mặt nạ']:.0f}, hộp {L['hộp']:.0f}" + (" | GẦN TRÀN FP16, xem lại" if L[t] > 2e4 else " (FP16 chịu tới 65504)"))
 
 
-def xuat(m, tep):
+def xuat(m, tep, nguong=None):
     torch.onnx.export(m.gop(), torch.rand(1, 3, 384, 640), tep, input_names=["images"], output_names=["vat", "mat_na"], opset_version=17, dynamo=False)
+    if m.ten_lop:                                                             # ghi tên vật vào ONNX để chay_thu.py đọc
+        import onnx
+        o = onnx.load(tep)
+        onnx.helper.set_model_props(o, {"ten": "\n".join(m.ten_lop)} | ({"nguong": str(nguong)} if nguong else {}))
+        onnx.save(o, tep)
 
 
 if __name__ == "__main__":

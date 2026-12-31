@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Nối bộ hình do sinh_hinh/tao.sh làm ra vào chỗ train.py đọc.   chia_bo.py [thư mục bộ giả lập] [thư mục hình train]
+"""Nối bộ hình do sinh_hinh/tao.py làm ra vào chỗ train.py đọc.   chia_bo.py [thư mục bộ giả lập] [thư mục hình train]
 
-Tạo <hình train>/gia_train, gia_val, gia_test (liên kết, không chép hình) và gia_test_doi_dau.json để chấm riêng bút chĩa vào camera.
+Tạo <hình train>/gia_train, gia_val, gia_test (liên kết, không chép hình) và gia_test_doi_dau.json để chấm riêng vật thuôn dài chĩa vào camera.
 """
 import json
 import sys
@@ -24,5 +24,5 @@ for t in ("train", "val", "test"):
     print(f"gia_{t}: {len(list((gia / 'images' / t).glob('*.jpg')))} hình")
 for f in sorted((gia / "meta/test").glob("*.json")):
     j = json.loads(f.read_text())
-    doi[f.stem] = [j["goc"] != "tren" and v["lop"] == 1 and v["doi_3d"] <= 25 for v in j["vat"]]
+    doi[f.stem] = [j["goc"] != "tren" and v.get("doi_3d", 90) <= 25 for v in j["vat"]]
 (ra / "gia_test_doi_dau.json").write_text(json.dumps(doi))

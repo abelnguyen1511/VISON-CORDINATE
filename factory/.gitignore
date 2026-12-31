@@ -1,6 +1,7 @@
-# Hình (thật và giả lập), kết quả train, trọng số tải về: không đưa vào git
+# Hình (thật và giả lập), kết quả train, trọng số tải về: không đưa vào git. Riêng danh sách vật của mỗi tác vụ thì giữ
+/tac_vu/*/*
+!/tac_vu/*/vat.txt
 /du_lieu/
-/ket_qua*/
 ket_qua_thu/
 tam/
 *.safetensors
