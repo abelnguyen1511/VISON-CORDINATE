@@ -40,9 +40,11 @@ def chup(n=12):
     """Trung bình n hình mỗi camera cho đỡ nhiễu. Trả về (hình ngang, hình trên, H của camera ngang, số camera ngang, số vật đang thấy)."""
     L = [[], []]
     j = json.loads(lay(VIEN + "/vien.json"))
-    i, c = next((i, c) for i, c in enumerate(j["cam"]) if not c.get("loi") and c.get("hi"))
+    i, c = next(((i, c) for i, c in enumerate(j["cam"]) if not c.get("loi") and c.get("hi")), (0, None))
+    if c is None:
+        sys.exit("Camera ngang chưa thấy tờ lưới kẻ tay: xem tờ giấy có nằm trong hình không")
     for _ in range(n):
-        for l, u in zip(L, (VIEN + "/anh%d.jpg" % i, TREN + "/usb.jpg")):
+        for l, u in zip(L, (VIEN + "/anh%d.jpg?moi" % i, TREN + "/usb.jpg")):
             l.append(cv2.imdecode(np.frombuffer(lay(u), np.uint8), 0).astype(np.float32))
     return np.mean(L[0], 0), np.mean(L[1], 0), np.array(c["hi"], float).reshape(3, 3), c.get("so", i), len(c["vat"])
 

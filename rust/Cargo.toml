@@ -20,6 +20,12 @@ name = "vien"
 path = "src/vien.rs"
 required-features = ["may"]
 
+# Hệ thống định vị trọn gói trên lưới chuẩn: hai camera vào, vị trí 3D, điểm gắp và trang xem ra
+[[bin]]
+name = "dinh-vi"
+path = "src/dinh_vi.rs"
+required-features = ["may"]
+
 [features]
 default = ["may"]
 # Chương trình chính: cần GStreamer, CUDA, TensorRT. Tắt đi (--no-default-features) thì chỉ dựng phần lõi.

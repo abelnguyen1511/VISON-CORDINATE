@@ -2,7 +2,7 @@
 """Cân chỉnh hai camera bằng nền lưới và tường lưới chuẩn, không cần ai báo camera đứng ở đâu. Mất chừng nửa phút lần đầu, vài giây các lần sau.
 
     python can_chinh.py            từ đầu: chỗ đứng và ống kính của cả hai camera, tường lệch bao nhiêu
-    python can_chinh.py --cho      camera bị chạm: chỉ tìm lại chỗ đứng, ống kính giữ số cũ (ba_chieu.py tự gọi)
+    python can_chinh.py --cho      camera bị chạm: chỉ tìm lại chỗ đứng, ống kính giữ số cũ (hệ thống tự gọi)
 Trên bàn có vật cũng được, miễn còn thấy phần lớn nét kẻ. Ghi hai_cam.json, nen_giay_cam0.png, chinh_usb.json, hieu_chinh.json (chỗ của chúng: duong.py)."""
 import fcntl
 import json
@@ -33,7 +33,7 @@ def chup(n):
     """Trung bình n hình mỗi camera. Camera ngang: hình màu đã nắn méo do vien đưa ra. Camera trên: hình xám gốc."""
     L = [[], []]
     for _ in range(n):
-        for l, u, c in zip(L, (VIEN + "/anh0.jpg", TREN + "/usb.jpg"), (1, 0)):
+        for l, u, c in zip(L, (VIEN + "/anh0.jpg?moi", TREN + "/usb.jpg"), (1, 0)):
             l.append(cv2.imdecode(np.frombuffer(lay(u), np.uint8), c).astype(np.float32))
     d = [np.abs(l[0] - l[-1]).mean() for l in L]
     return np.mean(L[0], 0), np.mean(L[1], 0), d

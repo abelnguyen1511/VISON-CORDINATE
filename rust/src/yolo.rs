@@ -91,6 +91,22 @@ impl Yolo {
         Ok(y)
     }
 
+    /// Chạy mạng mini trên hình do `nap` ghi vào (ba lớp R G B từ 0 tới 1, cỡ w x h). Trả về các hàng 6 số (hộp, điểm, lớp), mặt nạ thô của từng hàng, và cỡ một mặt nạ.
+    #[allow(dead_code)]
+    pub fn chay_tho(&mut self, nap: impl FnOnce(&mut [f32], usize, usize)) -> Result<(&[f32], &[f32], usize, usize), String> {
+        let [w, h, hang, so, goc, mw, mh] = self.co;
+        // SAFETY: vùng ảnh vào do yolo_mo cấp, đúng 3 * w * h số; chỉ &mut self mới chạm tới
+        nap(unsafe { std::slice::from_raw_parts_mut(yolo_anh(self.m), 3 * w * h) }, w, h);
+        let (mut o, mut p) = (std::ptr::null(), std::ptr::null());
+        // SAFETY: hai vùng ra do yolo_mo cấp, cỡ đúng như yolo_co báo, còn nguyên tới lần chạy sau
+        unsafe {
+            if yolo_chay(self.m, &mut o, &mut p) == 0 {
+                return Err("GPU không chạy được mạng khoanh vật".into());
+            }
+            Ok((std::slice::from_raw_parts(o, hang * so), std::slice::from_raw_parts(p, goc * mw * mh), mw, mh))
+        }
+    }
+
     pub fn nhin(&mut self, a: &AnhYuv) -> Result<Vec<Thay>, String> {
         let [w, h, hang, so, goc, mw, mh] = self.co;
         let [x0, y0, x1, y1] = if tron() { VUNG_TRON } else { VUNG };

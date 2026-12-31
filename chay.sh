@@ -24,7 +24,8 @@ loi() { echo "$*" >&2; exit 1; }
 mkdir -p tam chay
 export MANG="${MANG:-$PWD/du_lieu/mang}"
 [ -f "$MANG/mini_khoanh.engine" ] || loi "Thiếu mạng AI: chép mini_khoanh.engine vào du_lieu/mang, hoặc chỉ chỗ bằng MANG=<thư mục>."
-[ -x rust/target/release/vien ] || loi "Chưa dựng chương trình khoanh viền: (cd rust && cargo build --release --bin vien), chừng 5 phút."
+MAY=dinh-vi; [ $KIEU = ke_tay ] && MAY=vien       # lưới chuẩn: một chương trình làm trọn; giấy kẻ tay: chương trình khoanh viền cùng phần Python
+[ -x rust/target/release/$MAY ] || loi "Chưa dựng chương trình $MAY: (cd rust && cargo build --release --bin $MAY), chừng 5 phút."
 "$PY" -c 'import cv2, numpy, scipy, tensorrt' 2>/dev/null || loi "Python $PY thiếu thư viện: cần cv2, numpy, scipy, tensorrt (JetPack có sẵn)."
 [ -f tam/he_thong.pid ] && kill -0 "$(cat tam/he_thong.pid)" 2>/dev/null && loi "Hệ thống đang chạy rồi. Tắt bằng ./dung.sh trước."
 ss -ltn "sport = :$CONG" | grep -q LISTEN && loi "Cổng $CONG đang có chương trình khác dùng. Chọn cổng khác bằng --cong."
@@ -33,7 +34,9 @@ if [ $KIEU = mo_phong ]; then
   [ -f mo_phong/san/canh.bin ] || { echo "Dựng cảnh lần đầu, chừng 40 giây"; "$PY" -B mo_phong/nuong.py || exit 1; }
   if ! curl -s -m 3 localhost:8090/that 2>/dev/null | grep -q '"y0"'; then       # cảnh chưa mở
     ss -ltn "sport = :8090" | grep -q LISTEN && loi "Cổng 8090 (cảnh mô phỏng) đang có chương trình khác dùng. Tắt nó trước."
-    setsid nohup "$PY" -B mo_phong/phat.py > tam/canh.log 2>&1 < /dev/null & echo $! > tam/canh.pid
+    # nguồn mới hơn chương trình thì dựng lại (cargo tự biết), chừng nửa phút cho lần đầu
+    (cd mo_phong && cargo build --release -q) 2> tam/dich_canh.log || { tail -n 5 tam/dich_canh.log; loi "Không dựng được cảnh mô phỏng, xem tam/dich_canh.log"; }
+    setsid nohup mo_phong/target/release/canh-mo-phong > tam/canh.log 2>&1 < /dev/null & echo $! > tam/canh.pid
     for _ in $(seq 60); do curl -s -m 2 localhost:8090/that 2>/dev/null | grep -q '"y0"' && break; sleep .3; done
     curl -s -m 3 localhost:8090/that | grep -q '"y0"' || { tail -n 3 tam/canh.log; loi "Cảnh mô phỏng không mở được, xem tam/canh.log"; }
   fi

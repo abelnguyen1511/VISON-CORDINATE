@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""THỬ GIAN LẬN: hệ thống có thật sự đo bằng hình không, hay biết trước vật nằm đâu. Chạy chừng một phút rưỡi, cảnh mô phỏng (mo_phong/phat.py) phải đang mở.
+"""THỬ GIAN LẬN: hệ thống có thật sự đo bằng hình không, hay biết trước vật nằm đâu. Chạy chừng một phút rưỡi, cảnh mô phỏng (mo_phong, cổng 8090) phải đang mở.
 
     MANG=<thư mục mạng AI> python3 kiem_tra/gian_lan.py
 

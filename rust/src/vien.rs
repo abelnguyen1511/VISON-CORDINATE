@@ -17,7 +17,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tam_go::bam::{Bam, Nho, The};
 use tam_go::anh::{danh_so, dao, no, to_da_giac, vien};
@@ -262,6 +262,11 @@ struct Cam {
     /// Số khung camera đã đưa tới, và trong số đã nhận thì mấy khung tới sớm hơn nhịp quá 5 ms
     toi: AtomicU64,
     toi_som: AtomicU64,
+    /// Mấy khung đã bỏ qua vì hình vẫn y nguyên (`Lang`)
+    bo_qua: AtomicU64,
+    /// Lúc khung gần nhất tới, và tới lúc nào thì không được bỏ khung (đang có người lấy từng ảnh). Giây, viết bằng bit của f64
+    toi_luc: AtomicU64,
+    thuc: AtomicU64,
 }
 
 struct Chung {
@@ -276,6 +281,20 @@ struct Chung {
     tho: rayon::ThreadPool,
     /// Luồng riêng cho hình từ camera, được ưu tiên hơn AI: AI bận tới đâu thì hình vẫn đều
     hinh: rayon::ThreadPool,
+    /// Đã có gì mới mấy lần (khung vừa bám xong, viền vừa đổi). Ai chờ thì ngủ ở đây, không phải cứ vài mili giây lại dậy xem
+    moi: (Mutex<u64>, Condvar),
+}
+
+impl Chung {
+    fn bao_moi(&self) {
+        *self.moi.0.lock().unwrap() += 1;
+        self.moi.1.notify_all();
+    }
+
+    /// Ngủ tới khi có gì mới hơn lần thứ `da`, lâu nhất chừng này giây. Trả về đã mới tới lần mấy.
+    fn cho_moi(&self, da: u64, giay: f64) -> u64 {
+        *self.moi.1.wait_timeout_while(self.moi.0.lock().unwrap(), Duration::from_secs_f64(giay), |n| *n == da).unwrap().0
+    }
 }
 
 /// Luồng này nhường CPU cho các luồng khác.
@@ -771,6 +790,51 @@ impl Loc {
     }
 }
 
+/// Cảnh lặng: các khung liền nhau chỉ khác nhiễu thì khỏi nắn, khỏi bám, làm thưa ra. Xem trên hình thô, trung bình từng ô 16 x 16, so với khung làm gần nhất.
+/// Mép một vật tối trên giấy trắng nhích nửa pixel là ô ở đó đổi chừng 5 mức, còn nhiễu của cả ô (64 điểm) thường dưới 1 mức.
+#[derive(Default)]
+struct Lang {
+    o: Vec<f32>,
+    dong: f64,
+    lam: f64,
+}
+
+impl Lang {
+    /// Yên chừng này giây rồi mới bắt đầu bỏ khung; từ đó cứ chừng này giây vẫn làm một khung: lưới còn được soát, nền còn được học
+    const YEN: f64 = 1.0;
+    const NHIP: f64 = 0.24;
+    const DOI: f32 = 2.5;
+
+    /// Khung này bỏ qua được không.
+    fn bo_qua(&mut self, y: &Lop, luc: f64) -> bool {
+        let (bw, bh) = (y.w / O, y.h / O);
+        let mut o = Vec::with_capacity(bw * bh);
+        let mut t = vec![0u16; bw];
+        for j in 0..bh {
+            t.fill(0);
+            (0..O).step_by(2).for_each(|i| cong_chan(&y.d[(j * O + i) * y.buoc..][..bw * O], &mut t));
+            o.extend(t.iter().map(|t| *t as f32 / 64.0));
+        }
+        let mut khac = self.o.len() != o.len();
+        if !khac {
+            // đèn hay camera làm cả hình sáng lên tối đi đều thì không tính; hình càng nhiễu thì ngưỡng càng cao
+            let n = o.len() as f32;
+            let tb = o.iter().zip(&self.o).map(|(a, b)| a - b).sum::<f32>() / n;
+            let le = o.iter().zip(&self.o).map(|(a, b)| (a - b - tb).abs()).sum::<f32>() / n;
+            let nguong = Self::DOI.max(8.0 * le);
+            khac = tb.abs() > 4.0 * Self::DOI || o.iter().zip(&self.o).any(|(a, b)| (a - b - tb).abs() > nguong);
+        }
+        if khac {
+            self.dong = luc;
+        }
+        if luc - self.dong > Self::YEN && luc - self.lam < Self::NHIP && luc >= self.lam {
+            return true;
+        }
+        (self.o, self.lam) = (o, luc);
+        false
+    }
+}
+
 /// Một khung đã nắn thẳng và chuẩn bị xong, chờ bám viền.
 struct KhungMoi {
     a: AnhYuv,
@@ -780,6 +844,8 @@ struct KhungMoi {
     gpu: bool,
     /// Khung đầu tiên từ lúc camera mở (hay mở lại): không so với khung trước được
     dau: bool,
+    /// Camera đưa khung này tới cách khung ngay trước nó mấy giây, kể cả khung trước đã bỏ qua
+    cach: f64,
 }
 
 /// Phần hình có thật trong khung 1640x1232 (x, y, rộng, cao). TAM_GO_TRON=1: trọn góc nhìn của camera, 30 hình/giây, dùng khi camera nhìn ngang sát mặt bàn.
@@ -804,7 +870,10 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
     let mut gpu = nan::NanGpu::moi(&c.g.k, &c.g.d, vung);
     let mut tren_gpu = false;
     let mut loc = Loc::default();
+    // TAM_GO_LANG=0: khung nào cũng làm, dù hình không đổi
+    let co_lang = !std::env::var("TAM_GO_LANG").is_ok_and(|v| v == "0");
     while !DUNG.load(Ordering::Relaxed) {
+        let mut lang = Lang::default();
         let r = (|| -> Result<(), String> {
             nv.nguon().mo()?;
             let (mut truoc, mut bo, mut dau) = (0.0, 20, true);
@@ -812,6 +881,9 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
                 let (mut a, mut luc) = (None, 0.0);
                 nv.nguon().lay(&mut |y: Lop, uv: Lop, l| {
                     luc = l;
+                    if co_lang && bo == 0 && !dau && l > f64::from_bits(c.thuc.load(Ordering::Relaxed)) && lang.bo_qua(&y, l) {
+                        return;
+                    }
                     // ảnh nào không ai còn giữ thì dùng lại, khỏi xin bộ nhớ cho từng khung
                     let mut kho = c.kho.lock().unwrap();
                     let mut r = kho.iter().position(|a| Arc::strong_count(a) == 1).and_then(|i| Arc::try_unwrap(kho.swap_remove(i)).ok()).unwrap_or_default();
@@ -825,12 +897,17 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
                     }
                     a = Some(r);
                 })?;
-                let Some(mut a) = a else { continue };
-                loc.loc(&mut a);
                 // giờ của khung là lúc hình tới máy nên xê dịch vài mili giây: khung tới sớm vẫn là khung mới, không được bỏ, chỉ đếm để theo dõi
                 c.toi_som.fetch_add((luc < truoc + 1.0 / 60.0 - 0.005) as u64, Ordering::Relaxed);
                 c.toi.store(nv.toi(), Ordering::Relaxed);
+                c.toi_luc.store(luc.to_bits(), Ordering::Relaxed);
+                let cach = if truoc > 0.0 { luc - truoc } else { 0.0 };
                 truoc = luc;
+                let Some(mut a) = a else {
+                    c.bo_qua.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                loc.loc(&mut a);
                 if bo > 0 {
                     bo -= 1;
                     continue;
@@ -840,7 +917,7 @@ fn luong_cam(c: &Cam, ra: std::sync::mpsc::SyncSender<KhungMoi>) {
                 if c.can_huong.load(Ordering::Relaxed) {
                     q.san();
                 }
-                if ra.send(KhungMoi { a, o, q, luc, gpu: tren_gpu, dau }).is_err() {
+                if ra.send(KhungMoi { a, o, q, luc, gpu: tren_gpu, dau, cach }).is_err() {
                     return Ok(());
                 }
                 dau = false;
@@ -864,7 +941,7 @@ fn luong_bam(ch: &Chung, c: &Cam, vao: std::sync::mpsc::Receiver<KhungMoi>) {
     let mut trong = tren_giay(&hi, &c.g);
     let (mut truoc, mut cu) = (0.0, Vec::<f32>::new());
     // luồng kia thôi thì kênh đóng, vòng này tự hết
-    while let Ok(KhungMoi { a, o, q, luc, gpu, dau }) = vao.recv() {
+    while let Ok(KhungMoi { a, o, q, luc, gpu, dau, cach }) = vao.recv() {
         if dau {
             truoc = 0.0;
             cu.clear();
@@ -885,12 +962,12 @@ fn luong_bam(ch: &Chung, c: &Cam, vao: std::sync::mpsc::Receiver<KhungMoi>) {
             cu = o.clone();
         }
         m.khac = m.moc.as_ref().map_or(true, |g| so_o(&o, g, &trong) > 1);
-        if truoc > 0.0 {
-            m.fps += 0.1 * (1.0 / f64::max(luc - truoc, 1e-3) - m.fps);
+        if truoc > 0.0 && cach > 0.0 {
+            m.fps += 0.1 * (1.0 / cach.max(1e-3) - m.fps);
         }
         let dong = (luc - m.yen_tu < 1.0) as usize;
         if truoc > 0.0 {
-            m.nhip[dong].cach[(((luc - truoc) * 60.0).round() as usize).clamp(1, 5) - 1] += 1;
+            m.nhip[dong].cach[((cach * 60.0).round() as usize).clamp(1, 5) - 1] += 1;
         }
         m.nan_gpu = gpu;
         truoc = luc;
@@ -910,7 +987,10 @@ fn luong_bam(ch: &Chung, c: &Cam, vao: std::sync::mpsc::Receiver<KhungMoi>) {
             m.tre_bam = (cam::bay_gio() - luc) * 1000.0;
             drop(m);
             tinh_ds(ch);
+        } else {
+            drop(m);
         }
+        ch.bao_moi();
     }
 }
 
@@ -1690,6 +1770,7 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> R
     while !DUNG.load(Ordering::Relaxed) {
         let t_ai = co_tam.filter(|_| TAM.load(Ordering::Relaxed));
         let dang_dong = |m: &Mat| m.khac && m.moc.is_some() && cam::bay_gio() - m.yen_tu < YEN;
+        let da = *c.moi.0.lock().unwrap();
         let kia_dong = c.cam.iter().any(|c| !std::ptr::eq(c, cam) && dang_dong(&c.m.lock().unwrap()));
         let viec = {
             let mut m = cam.m.lock().unwrap();
@@ -1715,7 +1796,9 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> R
         };
         let Some((ca_yen, soat, theo, tim, a, o, luc, ky, cu_vat, moc, mut ban, q, mut cho, yen_o, tay)) = viec else {
             ghi_nho(cam, t_ai)?;
-            std::thread::sleep(Duration::from_millis(3));
+            // có khung mới thì dậy. Vừa yên thì phải khoanh kỹ đúng lúc; các việc hẹn giờ khác thì xem lại mỗi 50 ms
+            let con = YEN - (cam::bay_gio() - cam.m.lock().unwrap().yen_tu);
+            c.cho_moi(da, if con > 0.0 { con.clamp(0.003, 0.05) } else { 0.05 });
             continue;
         };
         let t = cam::bay_gio();
@@ -1870,6 +1953,7 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> R
                 println!("Cam {}: {} viền, {} vật vắng, trễ {:.0} ms", cam.g.so, m.vat.len(), m.vang.len(), m.tre);
             }
         }
+        c.bao_moi();
         if co_theo {
             ghep(c);
         }
@@ -2008,6 +2092,7 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> R
             println!("Cam {}: {} viền sau khi khoanh lại, {:.0} ms", cam.g.so, m.vat.len(), (cam::bay_gio() - t) * 1000.0);
         }
         ghep(c);
+        c.bao_moi();
         ghi_nho(cam, t_ai)?;
     }
     Ok(())
@@ -2015,13 +2100,15 @@ fn luong_ai(c: &Chung, cam: &Cam, k: &May, t_ai: Option<&edgetam::EdgeTam>) -> R
 
 fn tt_cam(c: &Cam, m: &Mat) -> Value {
     json!({"so": c.g.so, "fps": m.fps.round(), "loi": m.loi.as_ref().or(m.loi_giay.as_ref()), "ms": m.ms.round(), "tre": m.tre.round(), "bam": m.tre_bam.round(), "lan": m.lan, "dong": cam::bay_gio() - m.yen_tu < YEN, "khac": m.khac,
-        "toi": c.toi.load(Ordering::Relaxed), "toi_som": c.toi_som.load(Ordering::Relaxed), "nan": if m.nan_gpu { "gpu" } else { "cpu" }, "nhip": m.nhip.iter().map(|n| json!({"cach": n.cach, "tre": n.tre})).collect::<Vec<_>>(),
+        "toi": c.toi.load(Ordering::Relaxed), "toi_som": c.toi_som.load(Ordering::Relaxed), "bo_qua": c.bo_qua.load(Ordering::Relaxed), "nan": if m.nan_gpu { "gpu" } else { "cpu" }, "nhip": m.nhip.iter().map(|n| json!({"cach": n.cach, "tre": n.tre})).collect::<Vec<_>>(),
         "hi": m.hi.map(|h| h.to_vec()), "vat": m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "ten": v.ten, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>()})
 }
 
 fn trang_thai(c: &Chung) -> Value {
+    // đọc số lần trước rồi mới đọc trạng thái: có gì đổi giữa chừng thì lần hỏi sau vẫn thấy là mới
+    let ban = *c.moi.0.lock().unwrap();
     let cam: Vec<Value> = c.cam.iter().map(|c| tt_cam(c, &c.m.lock().unwrap())).collect();
-    json!({"cam": cam, "tam": TAM.load(Ordering::Relaxed), "luoi": co_luoi(c), "vat": *c.ds.lock().unwrap()})
+    json!({"ban": ban, "cam": cam, "tam": TAM.load(Ordering::Relaxed), "luoi": co_luoi(c), "vat": *c.ds.lock().unwrap()})
 }
 
 fn co_luoi(c: &Chung) -> [i32; 2] {
@@ -2060,6 +2147,7 @@ fn con_don(s: &TcpStream) -> i32 {
 fn dong_hinh(c: &Chung, s: &mut TcpStream) -> std::io::Result<()> {
     s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")?;
     let mut cu = vec![0; c.cam.len()];
+    let mut da = 0;
     while !DUNG.load(Ordering::Relaxed) {
         let mut gui = false;
         for (i, cam) in c.cam.iter().enumerate() {
@@ -2090,7 +2178,7 @@ fn dong_hinh(c: &Chung, s: &mut TcpStream) -> std::io::Result<()> {
             gui = true;
         }
         if !gui {
-            std::thread::sleep(Duration::from_millis(2));
+            da = c.cho_moi(da, 0.25);
         }
     }
     Ok(())
@@ -2107,7 +2195,12 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
     while r.read_line(&mut d)? > 2 {
         d.clear();
     }
-    let duong = dau.split(' ').nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_string();
+    let (duong, them) = dau.split(' ').nth(1).unwrap_or("/").split_once('?').unwrap_or((dau.split(' ').nth(1).unwrap_or("/"), ""));
+    let duong = duong.to_string();
+    // /vien.json?sau=<ban>: chờ tới khi có gì mới hơn lần đó rồi mới trả lời, lâu nhất nửa giây. Người hỏi khỏi phải hỏi dồn
+    if let Some(n) = them.strip_prefix("sau=").and_then(|v| v.parse().ok()) {
+        c.cho_moi(n, 0.5);
+    }
     let mut tra = |ma: &str, kieu: &str, t: &[u8]| {
         s.write_all(format!("HTTP/1.1 {ma}\r\nContent-Type: {kieu}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", t.len()).as_bytes()).and_then(|_| s.write_all(t))
     };
@@ -2119,6 +2212,10 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
             let i = duong.contains('1') as usize;
             let Some(cam) = c.cam.get(i) else { return tra("404 Not Found", "text/plain", b"") };
             if duong.ends_with("jpg") {
+                // /anh0.jpg?moi: cân chỉnh lấy trung bình nhiều ảnh, nên trong một giây tới khung nào cũng phải làm, dù hình không đổi
+                if them == "moi" {
+                    cam.thuc.store((cam::bay_gio() + 1.0).to_bits(), Ordering::Relaxed);
+                }
                 let (stt, a, v) = {
                     let m = cam.m.lock().unwrap();
                     (m.stt, m.anh.clone(), m.vat.iter().filter(|v| v.so > 0).map(|v| json!({"so": v.so, "tin": v.tin, "ten": v.ten, "che": v.bam.che, "v": v.v.iter().map(|p| [p.0.round(), p.1.round()]).collect::<Vec<_>>()})).collect::<Vec<_>>())
@@ -2137,8 +2234,9 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
             }
             let mut n = nen::BoNen::moi(80);
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=khung\r\nCache-Control: no-store\r\n\r\n--khung\r\n")?;
-            let mut cu = 0;
+            let (mut cu, mut da) = (0, 0);
             while !DUNG.load(Ordering::Relaxed) {
+                da = c.cho_moi(da, 0.5);
                 let (stt, a) = {
                     let m = cam.m.lock().unwrap();
                     (m.stt, m.anh.clone())
@@ -2150,7 +2248,7 @@ fn khach(c: &Chung, mut s: TcpStream) -> std::io::Result<()> {
                     s.write_all(&j)?;
                     s.write_all(b"\r\n--khung\r\n")?;
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(5));
             }
             Ok(())
         }
@@ -2170,7 +2268,7 @@ fn main() {
         let h = HaiCam::doc(&goc.join("du_lieu"))?;
         // TAM_GO_TAT=0: không chạy camera số 0 (camera phải), nhường máy cho camera kia. Vẫn giữ chỗ của nó trong /vien.json để các trang đọc như cũ
         let tat: Vec<i32> = std::env::var("TAM_GO_TAT").unwrap_or_default().split(',').filter_map(|v| v.trim().parse().ok()).collect();
-        let c = Arc::new(Chung { ghi: goc.join("du_lieu/rieng"), cam: h.cam.into_iter().map(|g| Cam { tat: tat.contains(&g.so), g, m: Mutex::default(), nen: Mutex::new((0, Arc::default(), nen::BoNen::moi(78))), nen_to: Mutex::new((0, Arc::default(), nen::BoNen::moi(80))), kho: Mutex::default(), can_huong: AtomicBool::new(false), toi: AtomicU64::new(0), toi_som: AtomicU64::new(0) }).collect(), ds: Mutex::default(), nho: Mutex::default(), cap: Mutex::default(), tho: nhom(3, 8)?, hinh: nhom(7, 0)? });
+        let c = Arc::new(Chung { ghi: goc.join("du_lieu/rieng"), cam: h.cam.into_iter().map(|g| Cam { tat: tat.contains(&g.so), g, m: Mutex::default(), nen: Mutex::new((0, Arc::default(), nen::BoNen::moi(78))), nen_to: Mutex::new((0, Arc::default(), nen::BoNen::moi(80))), kho: Mutex::default(), can_huong: AtomicBool::new(false), toi: AtomicU64::new(0), toi_som: AtomicU64::new(0), bo_qua: AtomicU64::default(), toi_luc: AtomicU64::default(), thuc: AtomicU64::default() }).collect(), ds: Mutex::default(), nho: Mutex::default(), cap: Mutex::default(), tho: nhom(3, 8)?, hinh: nhom(7, 0)?, moi: Default::default() });
         unsafe {
             for s in [libc::SIGINT, libc::SIGTERM] {
                 libc::signal(s, bao_dung as extern "C" fn(i32) as libc::sighandler_t);

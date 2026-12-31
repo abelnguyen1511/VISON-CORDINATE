@@ -1,9 +1,9 @@
 <!doctype html><html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Vị trí 3D và điểm gắp</title>
 <style>body{margin:0;background:#111;color:#eee;font:16px/1.5 system-ui,sans-serif}#h{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,480px),1fr));gap:4px}#h>div:not(#s){position:relative;aspect-ratio:16/9;overflow:hidden}img,svg{position:absolute;left:0;top:0;width:100%;height:100%}
-#c2{width:calc(100%*1640/1270);height:calc(100%*1232/714);left:calc(-100%*185/1270);top:calc(-100%*518/714)}/* camera ngang: hình 1640x1232, chỉ xem phần đưa cho mạng */
+.ke_tay #c2{width:calc(100%*1640/1270);height:calc(100%*1232/714);left:calc(-100%*185/1270);top:calc(-100%*518/714)}/* giấy kẻ tay: camera ngang gửi cả hình 1640x1232, chỉ xem phần đưa cho mạng */
 #o3{background:#1b2026;touch-action:none;cursor:grab}#o3[hidden]{display:none}canvas{position:absolute;inset:0;width:100%;height:100%}#n3{position:absolute;left:10px;top:6px;color:#9aa4ae;font-size:14px}table{border-collapse:collapse;margin:6px 0}th,td{padding:3px 14px 3px 0;text-align:right;font-weight:400}th{color:#9aa4ae}th:first-child,td:first-child,td:last-child{text-align:left}
 #s{padding:8px 12px;overflow-x:auto;font-variant-numeric:tabular-nums}#f{font-weight:600}#t{color:#9aa4ae}#m{color:#ffe14d}b{color:var(--m)}i{font-style:normal;color:#9aa4ae}button{font:inherit;color:#eee;background:#222;border:1px solid #555;border-radius:6px;padding:8px 14px;margin:0 6px 6px 0;cursor:pointer}button[aria-pressed=true]{background:#eee;color:#111}</style>
-<div id="h"><div><img id="c" alt="Camera trên"><svg id="v" viewBox="0 0 1280 720"></svg></div><div><img id="c2" alt="Camera ngang"><svg id="v2" viewBox="185 518 1270 714"></svg></div><div id="o3" hidden><canvas id="k3"></canvas><span id="n3"></span></div>
+<div id="h"><div><img id="c" alt="Camera trên"><svg id="v" viewBox="0 0 1280 720"></svg></div><div><img id="c2" alt="Camera ngang"><svg id="v2" viewBox="184 520 1272 712"></svg></div><div id="o3" hidden><canvas id="k3"></canvas><span id="n3"></span></div>
 <div id="s"><button id="k0">Chỉ điểm gắp</button><button id="k1">Hiện khối</button><button id="cc">Cân chỉnh lại</button><div id="m"></div><div id="f"></div><div id="t">Đang nối</div><div id="b3"></div><div id="d"></div></div></div>
 <script>
 // Hai camera chạy liên tục và điểm gắp; nút chọn có vẽ khối hay không. Số tới lúc nào vẽ ngay lúc đó.
@@ -14,6 +14,7 @@ const chon=k=>{khoi=k;localStorage.khoi=k?'1':'0';$('k0').setAttribute('aria-pre
 const luong=(i,a)=>{const mo=()=>$(i).src=a+'?'+Date.now();$(i).onerror=()=>setTimeout(mo,2000);mo()};luong('c','luong_tren');luong('c2','luong_ngang');
 // từng phần của máy đang ra sao: camera nào hỏng, đã cân chỉnh chưa
 let TT={};const hoi=async()=>{try{TT=await(await fetch('trang_thai.json')).json();const l=[];
+ if(TT.luoi=='ke_tay'&&!document.body.className){document.body.className='ke_tay';$('v2').setAttribute('viewBox','185 518 1270 714')}
  if(TT.ngang?.loi&&TT.ngang.loi!='chưa có hình')l.push('Camera ngang: '+TT.ngang.loi);if(TT.tren?.loi)l.push('Camera trên: '+TT.tren.loi);
  if(TT.dang_can_chinh)l.push('Đang cân chỉnh hai camera, chừng nửa phút. Đừng chạm vào bàn');else if(TT.da_can_chinh===false)l.push('Chưa cân chỉnh được. '+(TT.can_chinh||''));
  $('m').textContent=l.join(' · ')}catch(e){$('m').textContent='Mất nối với máy'}setTimeout(hoi,1500)};hoi();
@@ -24,11 +25,12 @@ const net=(v,i)=>{const m=mau(v),q=i?v.px_trai:v.px;let r='';if(khoi&&!ba)for(co
 const vien3=i=>khoi&&ba?ba.vat.filter(v=>v.px).map(v=>v.px[i].map(q=>`<polygon points="${q.join(' ')}" fill="none" stroke="${v.chac?'#4cc9f0':'#8a949e'}" stroke-width="2"/>`).join('')).join(''):'';
 const hinh=j=>{$('v').innerHTML=vien3(0)+j.vat.map(v=>net(v,0)).join('');$('v2').innerHTML=vien3(1)+j.vat.map(v=>net(v,1)).join('')};chon(khoi);
 // chương trình khớp khối đang mở lại thì cổng trả lỗi và trình duyệt bỏ hẳn, không tự nối nữa: phải nối mới
-const noi=()=>{const E=new EventSource('gap');E.onmessage=ve;E.onerror=()=>{$('t').textContent='Mất nối, đang nối lại';cuoi=null;$('v').innerHTML=$('v2').innerHTML='';$('d').innerHTML='';if(E.readyState==2)setTimeout(noi,1500)}};
+const noi=()=>{const E=new EventSource('gap');E.onmessage=ve;E.onerror=()=>{$('t').textContent='Mất nối, đang nối lại';cuoi=null;CU={};$('v').innerHTML=$('v2').innerHTML='';$('d').innerHTML='';if(E.readyState==2)setTimeout(noi,1500)}};
+let CU={};const moi=(k,x)=>{const s=JSON.stringify(x);return s!=CU[k]&&(CU[k]=s,true)};      // số không đổi thì khỏi vẽ lại
 const ve=e=>{const j=JSON.parse(e.data);
  $('f').textContent=`Camera ngang ${j.fps_trai} fps · Camera trên ${TT.tren?.fps??0} fps`+` · Tính ${j.vong_giay} lần/giây · Trễ ${j.tuoi_ms??'?'} ms`;
  $('t').textContent=!j.hop_le?'Chưa dùng được: '+j.ly_do:!j.usb?'Camera trên chưa thấy lưới':j.nhip?`Tính lại ${j.nhip} lần/giây, mỗi lần ${so(j.ms)} ms`:'Vật nằm yên, giữ nguyên số';
- ba=j.ba_chieu||null;cuoi=j;hinh(j);bang3();ve3();
+ ba=j.ba_chieu||null;cuoi=j;if(moi('h',[j.vat,ba&&ba.vat]))hinh(j);bang3();if(moi('3',[ba&&ba.tuong,ba&&ba.vat.map(v=>[v.ten,v.R,v.t,v.chac])]))ve3();
  $('d').innerHTML=j.vat.map(v=>`<div style="--m:${mau(v)}"><b>${v.nhan}: ${v.gap_duoc?'gắp được':v.ly_do}</b><br>X ${so(v.x)}, Y ${so(v.y)}, Z ${so(v.z,v.nguon=='3D'?1:0)} mm${v.nguon=='3D'?(v.nam?' (vật nằm trên bàn)':` (vật cao hơn bàn ${so(v.cach_ban)} mm)`):''}, hướng ${so(v.goc,0)}°, mở ${so(v.mo)} mm <i>(sai ngang ±${so(v.sai_ngang,0)}, dọc ±${so(v.sai_doc,0)} mm${v.chieu_chac?'':', chưa chắc đầu nào'})</i></div>`).join('')};
 // ---- Vị trí 3D: nền và tường (tường vẽ đúng chỗ và độ cong đo được), khối ở đúng tư thế, bóng của khối trên nền và tường.
 // Lưới chuẩn: phủ kín khung, chân tường ở y = 150, nét đậm là x = 0, ba trục màu đứng ở gốc toạ độ. Giấy kẻ tay: đúng cỡ hai tờ giấy

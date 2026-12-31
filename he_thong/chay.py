@@ -19,11 +19,15 @@ import duong
 O, BO = duong.O, duong.BO
 CONG = int(os.environ.get("CONG", 8091))
 CV, CK = CONG + 100, CONG + 101                 # cổng bên trong: chương trình khoanh viền, chương trình tính vị trí
-VIEN = os.environ.get("VIEN", os.path.join(duong.GOC, "rust/target/release/vien"))
+KE_TAY = os.environ.get("LUOI") == "ke_tay"
+# Lưới chuẩn: một chương trình Rust làm trọn (rust/src/dinh_vi.rs). Giấy kẻ tay: chương trình khoanh viền, cộng phần tính vị trí và trang bằng Python
+TEN = "vien" if KE_TAY else "dinh-vi"
+MAY = os.path.join(duong.GOC, "rust/target/release", TEN)
+P = [sys.executable, "-B", "-W", "ignore"]
 
 
 def moi_truong():
-    m = dict(os.environ, BO=BO, NGUON="http://127.0.0.1:%d" % CV, KHOP="http://127.0.0.1:%d" % CK, USB="http://127.0.0.1:%d/usb.json" % CONG, OPENBLAS_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
+    m = dict(os.environ, BO=BO, NGUON="http://127.0.0.1:%d" % (CV if KE_TAY else CONG), KHOP="http://127.0.0.1:%d" % CK, USB="http://127.0.0.1:%d/usb.json" % CONG, OPENBLAS_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
     # camera nhìn ngang sát mặt bàn: trọn góc nhìn, 30 hình/giây; mạng mini khoanh vật; bàn tay may chỉ gắp vật nằm yên nên không cần bộ bám EdgeTAM
     m.update(TAM_GO_TRON="1", TAM_GO_TAM="0", TAM_GO_KHOANH="mini", TAM_GO_NGHE="127.0.0.1:%d" % CV, TAM_GO_NGUON_0=os.environ.get("NGUON_NGANG", "csi:0"), CAM_KHOP="0")
     return m
@@ -73,7 +77,7 @@ def noi(*a):
 
 
 def dich():
-    """Dịch các phần C nếu chưa có hoặc đã cũ."""
+    """Dịch các phần C nếu chưa có hoặc đã cũ (chỉ phần Python cho giấy kẻ tay dùng tới)."""
     for t, them in (("giai6", ["-ffast-math", "-fopenmp"]), ("lech", [])):
         c, so = (os.path.join(O, t + d) for d in (".c", ".so"))
         if not os.path.exists(so) or os.path.getmtime(so) < os.path.getmtime(c):
@@ -87,7 +91,13 @@ def lay(u, cho=3):
 
 
 def doc_cam():
-    """Hai camera đã đưa hình chưa. Trả về (lỗi camera ngang, lỗi camera trên), None là đang chạy tốt."""
+    """Hai camera đã đưa hình chưa. Trả về (lỗi camera ngang, lỗi camera trên, tình trạng camera ngang), None là đang chạy tốt."""
+    if not KE_TAY:
+        try:
+            c = json.loads(lay("http://127.0.0.1:%d/cam.json" % CONG))
+            return c["ngang"]["loi"], c["tren"]["loi"], c["ngang"]
+        except Exception:
+            return "đang mở", "đang mở", dict(fps=0, loi="đang mở", giay=False)
     try:
         c = json.loads(lay("http://127.0.0.1:%d/vien.json" % CV))["cam"][0]
         a = None if c.get("fps") else c.get("loi") or "chưa có hình"      # đang có hình mà vẫn báo lỗi thì đó là lỗi "chưa thấy tờ giấy": chính là lúc cần cân chỉnh
@@ -107,16 +117,19 @@ def doc_cam():
 
 
 def main():
-    P = [sys.executable, "-B", "-W", "ignore"]
     os.makedirs(BO, exist_ok=True)
-    subprocess.run([*P, os.path.join(O, "chuan_bi.py")] + (["--ke-tay", os.environ.get("TU", "")] if os.environ.get("LUOI") == "ke_tay" else []), check=True, env=dict(os.environ, BO=BO))
-    if not os.path.exists(VIEN):
-        sys.exit("Chưa dựng chương trình khoanh viền: cd rust && cargo build --release --bin vien")
-    dich()
-    vien = Con("vien", [VIEN])
-    trang = Con("trang", [*P, os.path.join(O, "trang.py")], dict(CONG=str(CONG)))
-    khop = Con("truc_tiep", [*P, os.path.join(O, "truc_tiep.py")], dict(CONG=str(CK), NGHE="127.0.0.1"))
+    subprocess.run([*P, os.path.join(O, "chuan_bi.py")] + (["--ke-tay", os.environ.get("TU", "")] if KE_TAY else []), check=True, env=dict(os.environ, BO=BO))
+    if not os.path.exists(MAY):
+        sys.exit("Chưa dựng chương trình %s: cd rust && cargo build --release --bin %s" % (TEN, TEN))
+    if KE_TAY:
+        dich()
+        con = [Con("vien", [MAY]), Con("truc_tiep", [*P, os.path.join(O, "truc_tiep.py")], dict(CONG=str(CK), NGHE="127.0.0.1")), Con("trang", [*P, os.path.join(O, "trang.py")], dict(CONG=str(CONG)))]
+    else:
+        # camera bị chạm thì nó tự gọi can_chinh.py --cho
+        con = [Con("dinh_vi", [MAY], dict(CONG=str(CONG), NGUON_NGANG=os.environ.get("NGUON_NGANG", "csi:0"), CAN_CHINH="\n".join([*P, os.path.join(O, "can_chinh.py")])))]
     chuan, xin = duong.luoi_chuan(), os.path.join(BO, "xin_can_chinh")
+    if chuan == KE_TAY:
+        sys.exit("Số liệu trong %s là của loại lưới khác: chọn BO khác, hoặc bỏ số cũ (--moi)" % BO)
     dv, lan, toi, tin, ghi_cu = None, 0, 0.0, "", None
     luc, K = os.path.getmtime(duong.HAI_CAM), duong.doc(duong.HAI_CAM)["cam"]["0"]["K"]
     dung = []
@@ -127,15 +140,15 @@ def main():
     noi("camera ngang: %s, camera trên: %s, tờ lưới: %s, trang ở cổng %d" % (os.environ.get("NGUON_NGANG", "csi:0"), os.environ.get("NGUON_TREN", "usb"), "chuẩn" if chuan else "kẻ tay", CONG))
     try:
         while not dung:
-            for c in (vien, trang, khop):
+            for c in con:
                 c.coi()
             l = os.path.getmtime(duong.HAI_CAM)
-            if l != luc:                        # vừa cân chỉnh xong: chương trình khoanh viền phải đọc lại; ống kính đổi thì phần tính vị trí cũng vậy
+            if KE_TAY and l != luc:             # vừa cân chỉnh xong: chương trình khoanh viền phải đọc lại; ống kính đổi thì phần tính vị trí cũng vậy (dinh-vi thì tự đọc lại, khỏi mở lại)
                 luc, k = l, duong.doc(duong.HAI_CAM)["cam"]["0"]["K"]
                 noi("số cân chỉnh mới, mở lại chương trình khoanh viền" + (" và phần tính vị trí" if k != K else ""))
-                vien.tat()
+                con[0].tat()
                 if k != K:
-                    khop.tat()
+                    con[1].tat()
                 K = k
                 continue
             a, b, ngang = doc_cam()
@@ -153,9 +166,10 @@ def main():
                 with open(os.path.join(BO, "can_chinh.log"), "ab") as f:
                     dv = subprocess.Popen([*P, os.path.join(O, "can_chinh.py" if chuan else "hieu_chinh.py")], cwd=BO, env=moi_truong(), stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, preexec_fn=theo_cha)
             r = dict(nguon_ngang=os.environ.get("NGUON_NGANG", "csi:0"), nguon_tren=os.environ.get("NGUON_TREN", "usb"), luoi="chuan" if chuan else "ke_tay", ngang=dict(ngang, loi=a), da_can_chinh=bool(xong), dang_can_chinh=dv is not None,
-                     can_chinh=tin if not xong else "", chay={c.ten: c.p is not None and c.p.poll() is None for c in (vien, trang, khop)})
-            if r != ghi_cu:
-                ghi_cu = r
+                     can_chinh=tin if not xong else "", chay={c.ten: c.p is not None and c.p.poll() is None for c in con})
+            nay = dict(r, ngang=(a, ngang.get("giay")))         # chỉ có nhịp hình đổi thì khỏi ghi
+            if nay != ghi_cu:
+                ghi_cu = nay
                 duong.ghi(os.path.join(BO, "trang_thai.json"), r)
             for _ in range(10):
                 if dung:
@@ -165,7 +179,7 @@ def main():
         noi("đang tắt")
         for p in ([dv] if dv is not None and dv.poll() is None else []):
             p.terminate()
-        for c in (khop, vien, trang):
+        for c in con:
             c.tat()
         noi("đã tắt hết")
 

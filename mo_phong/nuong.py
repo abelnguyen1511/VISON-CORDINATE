@@ -29,9 +29,9 @@ NUT, NUT_BONG = 33, 65                                            # cỡ bản �
 
 
 def thu_vien():
-    so, c = O / "tam/libnhe.so", O / "ve_nhanh.c"; so.parent.mkdir(exist_ok=True)
-    if not so.exists() or so.stat().st_mtime < c.stat().st_mtime:
-        moi = f"{so}.{os.getpid()}"; subprocess.run(["gcc", "-O3", "-march=native", "-ffast-math", "-fno-finite-math-only", "-shared", "-fPIC", "-o", moi, str(c), "-ljpeg", "-lm", "-lpthread"], check=True); os.replace(moi, so)
+    so, c = O / "tam/libnhe.so", [O / "ve_nhanh.c", O / "nen_anh.c"]; so.parent.mkdir(exist_ok=True)
+    if not so.exists() or so.stat().st_mtime < max(q.stat().st_mtime for q in c):
+        moi = f"{so}.{os.getpid()}"; subprocess.run(["gcc", "-O3", "-march=native", "-ffast-math", "-fno-finite-math-only", "-shared", "-fPIC", "-o", moi, *map(str, c), "-lm", "-lpthread"], check=True); os.replace(moi, so)
     return C.CDLL(str(so))
 
 

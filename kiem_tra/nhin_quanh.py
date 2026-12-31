@@ -17,7 +17,7 @@ co = []
 for g, ds, ts in os.walk("/"):
     ds[:] = [d for d in ds if os.path.join(g, d) not in ("/usr", "/proc", "/sys", "/dev", "/opt") and not os.path.islink(os.path.join(g, d))]
     co += [os.path.join(g, t) for t in ts]
-la = [t for t in co if any(k in t.lower() for k in ("mo_phong", "canh", "that", "phat.py", "nhe.py", "vat_goc", "kiem_tra")) and not t.startswith("/he/he_thong/can_chinh") and t != "/he/nhin_quanh.py"]
+la = [t for t in co if any(k in t.lower() for k in ("mo_phong", "canh", "that", "ve.rs", "nen_anh", "ve_nhanh", "vat_goc", "kiem_tra")) and not t.startswith("/he/he_thong/can_chinh") and t != "/he/nhin_quanh.py"]
 ghi("tệp của cảnh mô phỏng", not la, "không có tệp nào trong %d tệp nhìn thấy" % len(co) if not la else la[:5])
 ghi("ổ cắm camera", sorted(os.listdir("/ong")) == ["ngang.sock", "tren.sock"] or os.listdir("/ong") == [], "thư mục /ong có %s" % sorted(os.listdir("/ong")))
 try:

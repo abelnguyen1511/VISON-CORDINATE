@@ -6,8 +6,8 @@
 .hop{background:var(--k);border:1px solid var(--v);border-radius:10px;padding:12px;display:grid;gap:10px}.nut{display:flex;flex-wrap:wrap;gap:8px;align-items:center}button{font:inherit;padding:7px 13px;border-radius:8px;border:1px solid var(--v);background:transparent;color:inherit;cursor:pointer}button[aria-pressed=true]{background:var(--a);border-color:var(--a);color:#fff}
 .keo{display:grid;gap:8px 18px;grid-template-columns:repeat(auto-fit,minmax(230px,1fr))}label{display:grid;grid-template-columns:84px 1fr 62px;gap:8px;align-items:center;font-size:14px}output{text-align:right;font-variant-numeric:tabular-nums}input[type=range]{width:100%}#loi{color:#d1433f;min-height:1.5em}
 </style>
-<main><h1>Cảnh mô phỏng: nền lưới, một tường, hai camera</h1><p>Đây là bàn tay của người thử, không phải hệ thống đo. Hai hình dưới là đúng những gì gửi cho hệ thống. Kéo vật ngay trên hình nhìn từ trên, hoặc dùng các thanh trượt.</p>
-<div class="hinh"><figure><img id="h0" src="xem0" alt="Hình camera nhìn ngang"><figcaption>Camera nhìn ngang, NV12 1640 × 1232, 30 khung mỗi giây</figcaption></figure><figure><img id="h1" src="xem1" alt="Hình camera nhìn từ trên" draggable="false"><figcaption>Camera nhìn từ trên, MJPG 1280 × 720, 30 khung mỗi giây</figcaption></figure></div>
+<main><h1>Cảnh mô phỏng: nền lưới, một tường, hai camera</h1><p>Đây là bàn tay của người thử, không phải hệ thống đo. Hai hình dưới là cảnh mà hệ thống đang nhận. Kéo vật ngay trên hình nhìn từ trên, hoặc dùng các thanh trượt.</p>
+<div class="hinh"><figure><img id="h0" src="xem0" alt="Hình camera nhìn ngang"><figcaption>Camera nhìn ngang, NV12 1640 × 1232, 30 khung mỗi giây (ở đây xem bản thu nhỏ, chưa có nhiễu)</figcaption></figure><figure><img id="h1" src="xem1" alt="Hình camera nhìn từ trên" draggable="false"><figcaption>Camera nhìn từ trên, MJPG 1280 × 720, 30 khung mỗi giây</figcaption></figure></div>
 <div class="hop"><div class="nut" id="ten"></div><div class="keo" id="keo"></div><div class="nut"><button id="bo">Bỏ vật ra</button><button id="xao">Đặt lại ngẫu nhiên</button><span id="loi" role="status"></span></div></div></main>
 <script>
 const $=i=>document.getElementById(i),TEN={camera_mount:'Giá camera',but:'Bút',hop_tai_nghe:'Hộp tai nghe'},K=[['x','Ngang (x)',-90,90,1,'mm'],['y','Dọc (y)',-130,125,1,'mm'],['xoay','Xoay',-180,180,1,'°'],['cao','Nhấc cao',0,120,1,'mm'],['nghieng','Nghiêng đầu',-60,60,1,'°'],['lan','Lăn',-180,180,1,'°']];
@@ -25,5 +25,8 @@ function nen(u,v){const c=that.cam[1],[f,,cx,cy]=c.K,[k1,k2]=c.D,X=(u-cx)/f,Y=(v
 const cho_=e=>{const r=$('h1').getBoundingClientRect();return nen((e.clientX-r.left)/r.width*1280,(e.clientY-r.top)/r.height*720)};
 $('h1').onpointerdown=async e=>{e.preventDefault();const id=e.pointerId;await lay();const p=cho_(e);let g=1e9,t=null;for(const n in that.vat){const v=that.vat[n],q=Math.hypot(v.x-p[0],v.y-p[1]);if(q<g){g=q;t=n}}if(g<65){chon=t;const v=that.vat[t];keo=[v.x-p[0],v.y-p[1]];ve();$('h1').setPointerCapture(id)}};
 $('h1').onpointermove=e=>{if(!keo)return;const p=cho_(e);$('k_x').value=p[0]+keo[0];$('k_y').value=p[1]+keo[1];nhan();gui()};$('h1').onpointerup=$('h1').onpointercancel=()=>{keo=null};
+// cảnh vừa mở lại thì nối lại hai hình
+for(const b of [0,1]){const i=$('h'+b);i.onerror=()=>setTimeout(()=>{i.src='xem'+b+'?'+Date.now()},1500)}
+let mat=false;setInterval(async()=>{const c=await fetch('that').then(r=>r.ok).catch(()=>false);if(c&&mat)for(const b of [0,1])$('h'+b).src='xem'+b+'?'+Date.now();mat=!c},3000);
 lay().then(ve);
 </script></html>

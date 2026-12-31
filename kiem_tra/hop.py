@@ -3,7 +3,7 @@
 
     python3 kiem_tra/hop.py [--ong tam/ong] [--bo chay/mo_phong] [--cong 8091] [--moi]
 
-Trong hộp có: mã của hệ thống, chương trình khoanh viền, mạng AI, GPU, thư mục số liệu của chính nó, và hai ổ cắm camera (chỉ đọc). Mọi thứ khác không có: không mạng, không thư mục mo_phong,
+Trong hộp có: mã của hệ thống, chương trình định vị (dinh-vi), mạng AI, GPU, thư mục số liệu của chính nó, và hai ổ cắm camera (chỉ đọc). Mọi thứ khác không có: không mạng, không thư mục mo_phong,
 không thấy chương trình nào ngoài hộp, không thấy camera thật. Vậy nên nó chỉ biết vật nằm đâu bằng cách nhìn hình.
 Đường ra là một trang web. Người trông hộp (chương trình này) đọc yêu cầu từ ngoài, chỉ nhận đúng các địa chỉ trong DUOC, rồi tự viết yêu cầu mới gửi vào; không byte nào của người gửi lọt vào hộp.
 
@@ -22,7 +22,8 @@ import threading
 from pathlib import Path
 
 GOC = Path(__file__).resolve().parents[1]
-DUOC = {("GET", d) for d in ("/", "/gap", "/khoi.json", "/ve.json", "/khoi_3d.json", "/luong_ngang", "/anh_ngang.jpg", "/luong_tren", "/luong_usb", "/usb.jpg", "/usb.json", "/trang_thai.json")} | {("POST", "/can_chinh")}
+MAY = GOC / "rust/target/release/dinh-vi"
+DUOC = {("GET", d) for d in ("/", "/gap", "/khoi.json", "/khoi_3d.json", "/luong_ngang", "/anh_ngang.jpg", "/luong_tren", "/luong_usb", "/usb.jpg", "/usb.json", "/trang_thai.json")} | {("POST", "/can_chinh")}
 
 
 def mang():
@@ -45,7 +46,7 @@ def lenh(ong, bo, chay, them=()):
         L += ["--dev-bind", p, p]                               # chỉ GPU: không có camera, không có ổ đĩa
     for p in ("/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/nv_tegra_release", "/etc/passwd", "/etc/group", "/etc/localtime", "/opt/nvidia"):
         L += ["--ro-bind-try", p, p]
-    L += ["--ro-bind", str(GOC / "he_thong"), "/he/he_thong", "--ro-bind", str(GOC / "luoi.py"), "/he/luoi.py", "--ro-bind", str(GOC / "rust/target/release/vien"), "/he/rust/target/release/vien", "--ro-bind", str(mang()), "/he/du_lieu/mang"]
+    L += ["--ro-bind", str(GOC / "he_thong"), "/he/he_thong", "--ro-bind", str(GOC / "luoi.py"), "/he/luoi.py", "--ro-bind", str(MAY), "/he/rust/target/release/dinh-vi", "--ro-bind", str(mang()), "/he/du_lieu/mang"]
     L += [*them, "--ro-bind", str(Path(ong).resolve()), "/ong", "--bind", str(Path(bo).resolve()), "/he/bo", "--chdir", "/he/bo"]
     for k, v in dict(PATH="/usr/bin:/bin", LANG="C.UTF-8", HOME="/tmp", BO="/he/bo", NGUON_NGANG="ong:/ong/ngang.sock", NGUON_TREN="ong:/ong/tren.sock", CONG="8091", NGHE="127.0.0.1", TRANG_ONG="/he/bo/trang.sock", PYTHONDONTWRITEBYTECODE="1").items():
         L += ["--setenv", k, v]
@@ -55,7 +56,7 @@ def lenh(ong, bo, chay, them=()):
 def dau_van_tay():
     """Dấu của toàn bộ mã nằm trong hộp, để đối chiếu với mã chạy camera thật."""
     h = hashlib.sha256()
-    for p in sorted(p for p in (GOC / "he_thong").iterdir() if p.is_file()) + [GOC / "luoi.py", GOC / "rust/target/release/vien"]:
+    for p in sorted(p for p in (GOC / "he_thong").iterdir() if p.is_file()) + [GOC / "luoi.py", MAY]:
         h.update(p.name.encode() + b"\0" + p.read_bytes())
     return h.hexdigest()[:16]
 
@@ -111,10 +112,8 @@ def main():
     os.makedirs(a.ong, exist_ok=True)
     if a.nhin:
         os.execvp("bwrap", lenh(a.ong, a.bo, ("/usr/bin/python3", "-B", "/he/nhin_quanh.py"), ("--ro-bind", str(GOC / "kiem_tra/nhin_quanh.py"), "/he/nhin_quanh.py")))
-    sys.path.insert(0, str(GOC / "he_thong"))
-    sys.dont_write_bytecode = True
-    import chay
-    chay.dich()                                                 # phần C phải dịch sẵn vì trong hộp thư mục mã chỉ được đọc
+    if not MAY.exists():
+        sys.exit("Chưa dựng chương trình định vị: cd rust && cargo build --release --bin dinh-vi")
     o = os.path.join(a.bo, "trang.sock")
     threading.Thread(target=noi_ra, args=(o, a.cong, a.may), daemon=True).start()
     p = subprocess.Popen(lenh(a.ong, a.bo, ("/usr/bin/python3", "-B", "/he/he_thong/chay.py")))
